@@ -211,6 +211,8 @@ def api_sign(corps: dict) -> dict:
         "format": r["format"],
         "nom": r["nom"],
         "contenu": base64.b64encode(r["contenu"]).decode(),
+        "catalogue": base64.b64encode(r["catalogue"]).decode() if r.get("catalogue") else None,
+        "nom_catalogue": r.get("nom_catalogue"),
         "signataire": si.info_certificat(cert)["titulaire"],
         "taille_cle": cle.key_size,
         "sha256": cc.sha256_donnees(donnees).hex(),
@@ -247,6 +249,24 @@ def api_trust(corps: dict) -> dict:
     return {"approuve": si.est_approuve(cert)}
 
 
+def api_catalogue(corps: dict) -> dict:
+    """Installe (ou retire) un catalogue signé dans Windows : la signature apparaît
+    alors dans Propriétés › Signatures numériques du fichier couvert."""
+    action = corps.get("action")
+    try:
+        if action == "installer":
+            cat = _depuis_b64(str(_requis(corps, "catalogue")), "catalogue")
+            if not si.est_catalogue_outil(cat):
+                raise ErreurAPI("Ce fichier n'est pas un catalogue signé produit par cet outil.")
+            return {"nom": si.installer_catalogue(cat)}
+        if action == "retirer":
+            si.retirer_catalogue(str(_requis(corps, "nom")))
+            return {"retire": True}
+    except si.ErreurSignature as e:
+        raise ErreurAPI(str(e)) from None
+    raise ErreurAPI("Action inconnue.")
+
+
 def api_verify(corps: dict) -> dict:
     donnees = _fichier(corps)
     infos = _requis(corps, "signature")
@@ -278,6 +298,7 @@ ROUTES = {
     "/api/verify": api_verify,
     "/api/analyze": api_analyze,
     "/api/trust": api_trust,
+    "/api/catalogue": api_catalogue,
 }
 
 

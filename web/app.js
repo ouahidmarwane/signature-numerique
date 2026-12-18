@@ -617,6 +617,12 @@ function brancherSigner() {
         ? "Signature à envoyer avec le fichier d'origine"
         : "Fichier signé, à envoyer tel quel";
       $("#s-files").hidden = false;
+      $("#s-cat-row").hidden = !r.catalogue;
+      $("#s-cat-install").disabled = false;
+      $("#s-cat-install .lbl").textContent = "Afficher dans Windows";
+      $("#s-cat-meta").textContent = r.type === "cms"
+        ? `Catalogue signé couvrant ${s.fichier.name} : à installer sur ce PC (droits administrateur)`
+        : `Catalogue signé couvrant ${r.nom} : à installer sur ce PC (droits administrateur)`;
       balayage("#s-grid", false);
       poser($("#s-paraphe"));
       setTimeout(() => { if (jeton === s.jeton) poser($("#s-seal")); }, reduit ? 0 : 1100);
@@ -637,6 +643,30 @@ function brancherSigner() {
   $("#s-dl").addEventListener("click", () => {
     const r = etat.signer.resultat;
     if (r) telecharger(r.nom, b64EnOctets(r.contenu));
+  });
+
+  $("#s-cat-dl").addEventListener("click", () => {
+    const r = etat.signer.resultat;
+    if (r?.catalogue) telecharger(r.nom_catalogue, b64EnOctets(r.catalogue), "application/vnd.ms-pki.seccat");
+  });
+
+  $("#s-cat-install").addEventListener("click", async () => {
+    const r = etat.signer.resultat, btn = $("#s-cat-install");
+    if (!r?.catalogue) return;
+    occupe(btn, true, "Installation…");
+    statut($("#s-status"), "warn", "Windows demande l'autorisation administrateur : acceptez la fenêtre de contrôle de compte");
+    try {
+      await api("catalogue", { action: "installer", catalogue: r.catalogue });
+      const cible = r.type === "cms" ? etat.signer.fichier.name : r.nom;
+      statut($("#s-status"), "ok", `Signature installée : clic droit sur ${cible} › Propriétés › Signatures numériques`
+        + (r.type === "cms" ? "" : " (après l'avoir téléchargé)"));
+      r.catalogue_installe = true;
+    } catch (e) {
+      statut($("#s-status"), "err", e.message);
+    } finally {
+      occupe(btn, false);
+      if (r.catalogue_installe) { btn.disabled = true; $(".lbl", btn).textContent = "Installé"; }
+    }
   });
 
   $("#s-to-verify").addEventListener("click", () => {

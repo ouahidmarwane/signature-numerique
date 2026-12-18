@@ -331,16 +331,21 @@ def signer_cms(donnees: bytes, cle: rsa.RSAPrivateKey, cert: x509.Certificate) -
     return info.dump()
 
 
-def _powershell(script: str, env: dict) -> dict:
+def _powershell(script: str, env: dict, delai: int = 120) -> dict:
     """Exécute un script PowerShell qui écrit un objet JSON sur sa sortie."""
     if sys.platform != "win32":
         raise ErreurSignature("Les signatures Authenticode nécessitent Windows.")
-    r = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-         "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + script],
-        capture_output=True, timeout=120, env={**os.environ, **env},
-        creationflags=_SANS_FENETRE,
-    )
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + script],
+            capture_output=True, timeout=delai, env={**os.environ, **env},
+            creationflags=_SANS_FENETRE,
+        )
+    except subprocess.TimeoutExpired:
+        raise ErreurSignature(
+            f"Windows n'a pas répondu en {delai // 60} min (demande d'autorisation restée sans réponse ?)."
+        ) from None
     sortie = r.stdout.decode("utf-8", "replace").strip()
     try:
         return json.loads(sortie.splitlines()[-1]) if sortie else {}
@@ -385,28 +390,221 @@ def signer_authenticode(donnees: bytes, nom_fichier: str, cle: rsa.RSAPrivateKey
     return signe
 
 
+# ---------------------------------------------------------------------------
+# Catalogue de signatures (.cat) : onglet « Signatures numériques » pour
+# n'importe quel fichier (PDF, Word, texte…)
+# ---------------------------------------------------------------------------
+# Windows ne sait lire une signature INTÉGRÉE que dans les formats pour
+# lesquels un module SIP est installé (exécutables, scripts, MSI…). Pour les
+# autres fichiers, il consulte sa base de catalogues : un catalogue est une
+# liste signée d'empreintes SHA-256. Si l'empreinte du fichier figure dans un
+# catalogue installé sur le PC, le signataire du catalogue apparaît dans
+# Propriétés › Signatures numériques › « Signatures de catalogue ».
+#
+# L'installation se fait dans la base système (%WINDIR%\System32\CatRoot) :
+# elle exige les droits administrateur (Windows affiche une demande UAC) et
+# ne vaut que pour CE PC. Un destinataire doit installer le .cat chez lui.
+PREFIXE_CATALOGUE = "SignatureNumerique_"
+
+_PS_CATALOGUE = r"""
+$ErrorActionPreference = 'Stop'
+try {
+  $src = Join-Path $env:SIG_DOSSIER 'source'
+  New-FileCatalog -Path $src -CatalogFilePath $env:SIG_CAT -CatalogVersion 2 | Out-Null
+  $t = Test-FileCatalog -Path $src -CatalogFilePath $env:SIG_CAT
+  @{ ok = ([string]$t -eq 'Valid'); statut = [string]$t } | ConvertTo-Json -Compress
+} catch {
+  @{ ok = $false; statut = 'Erreur'; message = $_.Exception.Message } | ConvertTo-Json -Compress
+}
+"""
+
+# Exécuté dans un PowerShell élevé (Start-Process -Verb RunAs) : écrit son
+# résultat JSON dans un fichier, car la sortie d'un processus élevé n'est pas
+# récupérable depuis un processus non élevé.
+_PS_ADMIN_CATALOGUE = r"""
+param([string]$Action, [string]$Chemin, [string]$Nom, [string]$Sortie)
+$ErrorActionPreference = 'Stop'
+try {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class CatAdmin {
+  [DllImport("wintrust.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+  public static extern bool CryptCATAdminAcquireContext2(out IntPtr h, IntPtr subsystem, string hashAlg, IntPtr policy, uint flags);
+  [DllImport("wintrust.dll", SetLastError=true)]
+  public static extern bool CryptCATAdminReleaseContext(IntPtr h, uint flags);
+  [DllImport("wintrust.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+  public static extern IntPtr CryptCATAdminAddCatalog(IntPtr h, string path, string baseName, uint flags);
+  [DllImport("wintrust.dll", SetLastError=true)]
+  public static extern bool CryptCATAdminReleaseCatalogContext(IntPtr h, IntPtr info, uint flags);
+  [DllImport("wintrust.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+  public static extern bool CryptCATAdminRemoveCatalog(IntPtr h, string name, uint flags);
+}
+'@
+  $h = [IntPtr]::Zero
+  if (-not [CatAdmin]::CryptCATAdminAcquireContext2([ref]$h, [IntPtr]::Zero, 'SHA256', [IntPtr]::Zero, 0)) {
+    throw "CryptCATAdminAcquireContext2 : erreur $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+  }
+  try {
+    if ($Action -eq 'installer') {
+      $info = [CatAdmin]::CryptCATAdminAddCatalog($h, $Chemin, $Nom, 0)
+      if ($info -eq [IntPtr]::Zero) {
+        throw "CryptCATAdminAddCatalog : erreur $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+      }
+      [void][CatAdmin]::CryptCATAdminReleaseCatalogContext($h, $info, 0)
+    } else {
+      if (-not [CatAdmin]::CryptCATAdminRemoveCatalog($h, $Nom, 0)) {
+        throw "CryptCATAdminRemoveCatalog : erreur $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+      }
+    }
+  } finally { [void][CatAdmin]::CryptCATAdminReleaseContext($h, 0) }
+  @{ ok = $true } | ConvertTo-Json -Compress | Set-Content -LiteralPath $Sortie -Encoding UTF8
+} catch {
+  @{ ok = $false; message = $_.Exception.Message } | ConvertTo-Json -Compress | Set-Content -LiteralPath $Sortie -Encoding UTF8
+}
+"""
+
+_PS_LANCER_ELEVE = r"""
+try {
+  $a = @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"{0}"' -f $env:SIG_SCRIPT),
+         $env:SIG_ACTION, ('"{0}"' -f $env:SIG_CHEMIN), $env:SIG_NOM, ('"{0}"' -f $env:SIG_SORTIE))
+  $p = Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList $a
+  @{ ok = $true; code = $p.ExitCode } | ConvertTo-Json -Compress
+} catch {
+  # Demande UAC refusée par l'utilisateur.
+  @{ ok = $false; annule = $true; message = $_.Exception.Message } | ConvertTo-Json -Compress
+}
+"""
+
+
+def nom_catalogue(donnees: bytes) -> str:
+    """Nom sous lequel le catalogue d'un fichier est installé (unique par contenu)."""
+    return f"{PREFIXE_CATALOGUE}{hashlib.sha256(donnees).hexdigest()[:32]}.cat"
+
+
+def creer_catalogue(
+    donnees: bytes, nom_fichier: str, cle: rsa.RSAPrivateKey, cert: x509.Certificate
+) -> bytes:
+    """Catalogue .cat signé contenant l'empreinte SHA-256 du fichier."""
+    if not donnees:
+        raise ErreurSignature(cc.MSG_FICHIER_VIDE)
+    nom = "".join(c for c in os.path.basename(nom_fichier or "document")
+                  if c not in '\\/:*?"<>|').strip() or "document"
+    with tempfile.TemporaryDirectory() as d:
+        source = os.path.join(d, "source")
+        os.makedirs(source)
+        with open(os.path.join(source, nom), "wb") as f:
+            f.write(donnees)
+        cat = os.path.join(d, "catalogue.cat")
+        r = _powershell(_PS_CATALOGUE, {"SIG_DOSSIER": d, "SIG_CAT": cat})
+        if not r.get("ok") or not os.path.exists(cat):
+            msg = r.get("message") or r.get("statut") or "erreur inconnue"
+            raise ErreurSignature(f"Windows n'a pas pu créer le catalogue : {msg}")
+        with open(cat, "rb") as f:
+            catalogue = f.read()
+    return signer_authenticode(catalogue, "catalogue.cat", cle, cert)
+
+
+OID_CATALOGUE = "1.3.6.1.4.1.311.10.1"  # szOID_CTL (liste d'approbation Microsoft = catalogue)
+
+
+def est_catalogue_outil(catalogue: bytes) -> bool:
+    """Vrai si les octets sont un catalogue Windows signé (CMS SignedData d'une CTL)."""
+    from asn1crypto import cms
+
+    try:
+        info = cms.ContentInfo.load(catalogue, strict=True)
+        if info["content_type"].native != "signed_data":
+            return False
+        signed = info["content"]
+        return (signed["encap_content_info"]["content_type"].dotted == OID_CATALOGUE
+                and len(signed["signer_infos"]) > 0)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _catalogue_admin(action: str, nom: str, catalogue: bytes | None = None) -> None:
+    if sys.platform != "win32":
+        raise ErreurSignature("Les catalogues de signatures nécessitent Windows.")
+    with tempfile.TemporaryDirectory() as d:
+        script = os.path.join(d, "catalogue_admin.ps1")
+        sortie = os.path.join(d, "resultat.json")
+        chemin = os.path.join(d, nom)
+        with open(script, "w", encoding="utf-8-sig") as f:
+            f.write(_PS_ADMIN_CATALOGUE)
+        if catalogue is not None:
+            with open(chemin, "wb") as f:
+                f.write(catalogue)
+        r = _powershell(_PS_LANCER_ELEVE, {
+            "SIG_SCRIPT": script, "SIG_ACTION": action, "SIG_CHEMIN": chemin,
+            "SIG_NOM": nom, "SIG_SORTIE": sortie,
+        }, delai=600)  # laisse le temps de répondre à la demande UAC
+        if r.get("annule"):
+            raise ErreurSignature("Opération annulée : les droits administrateur ont été refusés.")
+        try:
+            with open(sortie, encoding="utf-8-sig") as f:
+                res = json.loads(f.read())
+        except (OSError, json.JSONDecodeError):
+            raise ErreurSignature("Le processus administrateur n'a pas répondu.") from None
+    if not res.get("ok"):
+        raise ErreurSignature(f"Windows a refusé l'opération : {res.get('message') or 'erreur inconnue'}")
+
+
+def installer_catalogue(catalogue: bytes) -> str:
+    """Installe le catalogue dans la base de Windows (demande UAC). Retourne son nom."""
+    if not catalogue:
+        raise ErreurSignature("Catalogue vide.")
+    nom = nom_catalogue(catalogue)
+    _catalogue_admin("installer", nom, catalogue)
+    return nom
+
+
+def retirer_catalogue(nom: str) -> None:
+    """Désinstalle un catalogue installé par cet outil (demande UAC)."""
+    nom = os.path.basename(nom or "")
+    if not (nom.startswith(PREFIXE_CATALOGUE) and nom.endswith(".cat")):
+        raise ErreurSignature("Seuls les catalogues installés par cet outil peuvent être retirés.")
+    _catalogue_admin("retirer", nom)
+
+
 def signer(
     donnees: bytes,
     nom_fichier: str,
     cle: rsa.RSAPrivateKey,
     cert: x509.Certificate,
     motif: str = "",
+    catalogue: bool = True,
 ) -> dict:
-    """Signe selon le format. Retourne {type, nom, contenu (octets), format}."""
+    """Signe selon le format. Retourne {type, nom, contenu (octets), format}.
+
+    Pour les fichiers sans signature intégrée lisible par Windows (PDF, Word,
+    texte…), ajoute `catalogue` (octets d'un .cat signé couvrant le fichier
+    à télécharger) et `nom_catalogue` : une fois installé, ce catalogue fait
+    apparaître la signature dans Propriétés › Signatures numériques.
+    """
     if not donnees:
         raise ErreurSignature(cc.MSG_FICHIER_VIDE)
     nom = os.path.basename(nom_fichier or "document")
     t = type_fichier(nom, donnees)
     if t == "pdf":
         base, ext = os.path.splitext(nom)
-        return {"type": "pdf", "format": "PAdES (signature intégrée au PDF)",
-                "nom": f"{base}-signe{ext or '.pdf'}", "contenu": signer_pdf(donnees, cle, cert, motif)}
-    if t == "authenticode":
+        nom_signe = f"{base}-signe{ext or '.pdf'}"
+        r = {"type": "pdf", "format": "PAdES (signature intégrée au PDF)",
+             "nom": nom_signe, "contenu": signer_pdf(donnees, cle, cert, motif)}
+        fichier_couvert = (nom_signe, r["contenu"])
+    elif t == "authenticode":
         base, ext = os.path.splitext(nom)
         return {"type": "authenticode", "format": "Authenticode (signature intégrée, reconnue par Windows)",
                 "nom": f"{base}-signe{ext}", "contenu": signer_authenticode(donnees, nom, cle, cert)}
-    return {"type": "cms", "format": "CMS / PKCS#7 détachée",
-            "nom": f"{nom}.p7s", "contenu": signer_cms(donnees, cle, cert)}
+    else:
+        r = {"type": "cms", "format": "CMS / PKCS#7 détachée",
+             "nom": f"{nom}.p7s", "contenu": signer_cms(donnees, cle, cert)}
+        fichier_couvert = (nom, donnees)  # le document lui-même reste inchangé
+    if catalogue and sys.platform == "win32":
+        cat = creer_catalogue(fichier_couvert[1], fichier_couvert[0], cle, cert)
+        r["catalogue"] = cat
+        r["nom_catalogue"] = nom_catalogue(cat)
+    return r
 
 
 # ---------------------------------------------------------------------------

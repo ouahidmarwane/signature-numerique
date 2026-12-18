@@ -42,8 +42,31 @@ un certificat X.509 (auto-signé, au nom du titulaire, exportable en `.pfx` et `
 | `.exe`, `.dll`, `.msi`, `.ps1`, `.vbs`… | Authenticode, intégrée | Windows : Propriétés › Signatures numériques |
 | tout autre fichier (`.txt`, `.docx`…) | CMS / PKCS#7 détachée (`.p7s`) | à joindre au fichier ; lisible par OpenSSL, etc. |
 
-Un fichier texte n'a aucun endroit où ranger une signature : il ne peut pas en afficher
-dans l'onglet de Windows, d'où le `.p7s` à côté.
+Un fichier texte n'a aucun endroit où ranger une signature, d'où le `.p7s` à côté.
+
+**Onglet « Signatures numériques » de Windows pour TOUS les fichiers (PDF, Word…).**
+Windows ne lit une signature *intégrée* que dans les formats qu'il connaît (exécutables,
+scripts, MSI…) : pour un PDF ou un `.docx`, la liste « Signatures incorporées » reste vide
+quoi qu'on écrive dans le fichier. En revanche, la liste **« Signatures de catalogue »**
+fonctionne pour n'importe quel fichier : un catalogue (`.cat`) est une liste signée
+d'empreintes SHA-256, et Windows affiche le signataire de tout catalogue installé qui
+contient l'empreinte du fichier.
+
+À chaque signature d'un PDF ou d'un fichier « autre », l'outil produit donc aussi un
+catalogue signé par votre certificat (`SignatureNumerique_<empreinte>.cat`). Le bouton
+**Afficher dans Windows** l'installe (demande d'autorisation administrateur). Ensuite :
+clic droit sur le fichier › Propriétés › Signatures numériques › Signatures de catalogue.
+
+- Le catalogue couvre le fichier **exact** : pour un PDF, le PDF signé téléchargé
+  (`…-signe.pdf`) ; pour les autres, le document d'origine, inchangé. Toute modification
+  fait disparaître la signature de l'onglet.
+- L'installation ne vaut que pour **ce PC** : un destinataire doit installer le `.cat`
+  chez lui (`python main.py windows …` ou bouton `.cat`, puis installation).
+- Ligne de commande :
+  ```bash
+  python main.py windows document.docx --cle moi.pfx --mdp secret
+  python main.py windows-retirer SignatureNumerique_<empreinte>.cat
+  ```
 
 **Vérifier** accepte n'importe quel fichier reçu : ses signatures intégrées sont lues et
 contrôlées (signataire, date, intégrité, confiance), ou celles du `.p7s` / `.sig` fourni.
@@ -105,7 +128,7 @@ l'outil réel utilise RSA-PSS.
 ```bash
 python -m unittest discover -s tests -v
 ```
-Couvrent : vecteur de test SHA-256, signature valide, fichier modifié, mauvaise clé
+Couvrent : catalogues Windows (empreinte du fichier, signataire), vecteur de test SHA-256, signature valide, fichier modifié, mauvaise clé
 publique, signature falsifiée, clé chiffrée par mot de passe, RSA manuel.
 
 ## Structure
