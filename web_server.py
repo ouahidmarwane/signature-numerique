@@ -17,10 +17,12 @@ import binascii
 import json
 import os
 import threading
+import traceback
 import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 from signature_tool import crypto_core as cc
+from signature_tool import signatures_integrees as si
 
 RACINE_WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 TAILLE_MAX_REQUETE = 72 * 1024 * 1024  # 48 Mo de fichier une fois encodé en base64
@@ -49,6 +51,16 @@ def _depuis_b64(valeur: str, champ: str) -> bytes:
         return base64.b64decode(valeur, validate=True)
     except (binascii.Error, ValueError, TypeError):
         raise ErreurAPI(f"Le champ « {champ} » est mal encodé.") from None
+
+
+def _fichier(corps: dict) -> bytes:
+    """Contenu du document. Un fichier vide arrive comme "" : ce n'est pas un champ manquant."""
+    valeur = corps.get("fichier")
+    if valeur is None:
+        raise ErreurAPI("Champ manquant : fichier")
+    if not isinstance(valeur, str):
+        raise ErreurAPI("Le champ « fichier » est mal encodé.")
+    return _depuis_b64(valeur, "fichier")
 
 
 def _cle_privee(pem: str, mdp: str | None):
@@ -82,6 +94,26 @@ def _description_cle(cle_publique) -> dict:
 # ---------------------------------------------------------------------------
 # Routes de l'API
 # ---------------------------------------------------------------------------
+def _description_certificat(cert) -> dict:
+    return {
+        "certificat": si.certificat_en_pem(cert).decode(),
+        "cert": si.info_certificat(cert),
+        "approuve": si.est_approuve(cert),
+    }
+
+
+def _certificat(corps: dict, cle_privee=None):
+    """Certificat envoyé par l'interface ; vérifie qu'il correspond à la clé privée."""
+    pem = corps.get("certificat")
+    if not pem:
+        return None
+    cert = si.certificat_depuis_octets(str(pem).encode())
+    if cle_privee is not None and cc.empreinte_cle_publique(cert.public_key()) != \
+            cc.empreinte_cle_publique(cle_privee.public_key()):
+        raise ErreurAPI("Le certificat ne correspond pas à la clé privée.")
+    return cert
+
+
 def api_keygen(corps: dict) -> dict:
     try:
         taille = int(corps.get("taille", 2048))
@@ -90,47 +122,133 @@ def api_keygen(corps: dict) -> dict:
     if taille not in TAILLES_CLE:
         raise ErreurAPI("Taille de clé non supportée (2048, 3072 ou 4096).")
     mdp = corps.get("mdp") or None
+    nom = str(corps.get("nom") or "").strip()
+    if not nom:
+        raise ErreurAPI("Indiquez le nom du titulaire : il apparaîtra comme signataire.")
     cle = cc.generer_cles(taille)
+    cert = si.creer_certificat(cle, nom, str(corps.get("organisation") or "") or None)
     prive, _ = cc.cles_en_pem(cle, mdp)
     return {
         **_description_cle(cle.public_key()),
+        **_description_certificat(cert),
         "cle_privee": prive.decode(),
+        "pfx": base64.b64encode(si.exporter_pfx(cle, cert, mdp, nom)).decode(),
         "chiffree": bool(mdp),
     }
 
 
 def api_inspect_key(corps: dict) -> dict:
-    """Lit une clé PEM importée. Une clé privée donne aussi sa clé publique."""
-    pem = str(_requis(corps, "pem"))
-    if "PRIVATE KEY" in pem:
-        mdp = corps.get("mdp") or None
-        cle = _cle_privee(pem, mdp)
-        chiffree = "ENCRYPTED" in pem
+    """Lit une clé ou un certificat importé : .pem, .key, .pfx/.p12, .cer/.crt.
+
+    Accepte {"pem": texte} (ancien format) ou {"fichier": base64, "nom": ...}.
+    Une clé privée sans certificat en reçoit un, auto-signé, au nom donné.
+    """
+    mdp = corps.get("mdp") or None
+    if corps.get("fichier") is not None:
+        donnees = _fichier(corps)
+        nom = str(corps.get("nom") or "").lower()
+    else:
+        donnees = str(_requis(corps, "pem")).encode()
+        nom = ""
+    if not donnees:
+        raise ErreurAPI("Le fichier de clé est vide.")
+
+    est_cert = nom.endswith((".cer", ".crt", ".der"))
+    if nom.endswith((".pfx", ".p12")) or (donnees[:1] == b"\x30" and not est_cert):
+        try:
+            cle, cert = si.charger_pfx(donnees, mdp)
+        except si.ErreurSignature as e:
+            try:  # un certificat DER sans extension reconnue
+                cert = si.certificat_depuis_octets(donnees)
+            except si.ErreurSignature:
+                raise ErreurAPI(str(e)) from None
+            return {**_description_cle(cert.public_key()), **_description_certificat(cert),
+                    "type": "publique", "chiffree": False}
+        prive, _ = cc.cles_en_pem(cle, mdp)
         return {
-            **_description_cle(cle.public_key()),
-            "type": "privee",
-            "cle_privee": pem,
-            "chiffree": chiffree,
+            **_description_cle(cle.public_key()), **_description_certificat(cert),
+            "type": "privee", "cle_privee": prive.decode(), "chiffree": bool(mdp),
+            "pfx": base64.b64encode(donnees).decode(),
         }
-    if "PUBLIC KEY" in pem:
-        return {**_description_cle(_cle_publique(pem)), "type": "publique", "chiffree": False}
-    raise ErreurAPI("Ce fichier ne contient pas de clé PEM.")
+
+    texte = donnees.decode("utf-8", "replace")
+    if "PRIVATE KEY" in texte:
+        cle = _cle_privee(texte, mdp)
+        cert = si.creer_certificat(cle, str(corps.get("titulaire") or "") or "Signataire")
+        return {
+            **_description_cle(cle.public_key()), **_description_certificat(cert),
+            "type": "privee", "cle_privee": texte, "chiffree": "ENCRYPTED" in texte,
+            "pfx": base64.b64encode(si.exporter_pfx(cle, cert, mdp)).decode(),
+            "certificat_cree": True,
+        }
+    if "PUBLIC KEY" in texte and "CERTIFICATE" not in texte:
+        return {**_description_cle(_cle_publique(texte)), "type": "publique", "chiffree": False}
+    try:
+        cert = si.certificat_depuis_octets(donnees)
+    except si.ErreurSignature:
+        raise ErreurAPI("Ce fichier ne contient ni clé ni certificat reconnu.") from None
+    return {
+        **_description_cle(cert.public_key()), **_description_certificat(cert),
+        "type": "publique", "chiffree": False,
+    }
 
 
 def api_sign(corps: dict) -> dict:
-    donnees = _depuis_b64(_requis(corps, "fichier"), "fichier")
+    """Signe pour de vrai : PDF et exécutables reçoivent une signature intégrée,
+    les autres fichiers une signature CMS détachée (.p7s)."""
+    donnees = _fichier(corps)
+    if not donnees:
+        raise ErreurAPI(cc.MSG_FICHIER_VIDE)
     cle = _cle_privee(str(_requis(corps, "cle_privee")), corps.get("mdp"))
-    infos = cc.signer_donnees(
-        donnees,
-        str(corps.get("nom") or "document"),
-        cle,
-        str(corps.get("signataire") or ""),
-    )
-    return {"signature": infos}
+    cert = _certificat(corps, cle) or si.creer_certificat(cle, str(corps.get("signataire") or ""))
+    nom = str(corps.get("nom") or "document")
+    try:
+        r = si.signer(donnees, nom, cle, cert, str(corps.get("motif") or ""))
+    except (si.ErreurSignature, ValueError) as e:
+        raise ErreurAPI(str(e)) from None
+    return {
+        "type": r["type"],
+        "format": r["format"],
+        "nom": r["nom"],
+        "contenu": base64.b64encode(r["contenu"]).decode(),
+        "signataire": si.info_certificat(cert)["titulaire"],
+        "taille_cle": cle.key_size,
+        "sha256": cc.sha256_donnees(donnees).hex(),
+        "approuve": si.est_approuve(cert),
+    }
+
+
+def api_analyze(corps: dict) -> dict:
+    """Liste les signatures d'un fichier reçu (intégrées, ou .p7s / .sig fourni à part)."""
+    donnees = _fichier(corps)
+    signature = None
+    if corps.get("signature_fichier") is not None:
+        signature = _depuis_b64(str(corps["signature_fichier"]), "signature_fichier")
+        if not signature:
+            raise ErreurAPI("Le fichier de signature est vide.")
+    return si.analyser(donnees, str(corps.get("nom") or "document"), signature,
+                       str(corps.get("nom_signature") or "") or None)
+
+
+def api_trust(corps: dict) -> dict:
+    """Ajoute, retire ou consulte la confiance accordée au certificat sur ce PC."""
+    cert = si.certificat_depuis_octets(str(_requis(corps, "certificat")).encode())
+    action = corps.get("action", "etat")
+    try:
+        if action == "ajouter":
+            if not si.approuver(cert):
+                raise ErreurAPI("Ajout annulé : le certificat n'a pas été approuvé.")
+        elif action == "retirer":
+            si.retirer_confiance(cert)
+        elif action != "etat":
+            raise ErreurAPI("Action inconnue.")
+    except si.ErreurSignature as e:
+        raise ErreurAPI(str(e)) from None
+    return {"approuve": si.est_approuve(cert)}
 
 
 def api_verify(corps: dict) -> dict:
-    donnees = _depuis_b64(_requis(corps, "fichier"), "fichier")
+    donnees = _fichier(corps)
     infos = _requis(corps, "signature")
     if isinstance(infos, str):
         try:
@@ -139,7 +257,7 @@ def api_verify(corps: dict) -> dict:
             raise ErreurAPI("Fichier de signature illisible (JSON invalide).") from None
     cle = _cle_publique(str(_requis(corps, "cle_publique")))
     try:
-        res = cc.verifier_donnees(donnees, infos, cle)
+        res = cc.verifier_donnees(donnees, infos, cle, str(corps.get("nom") or "") or None)
     except ValueError as e:
         raise ErreurAPI(str(e)) from None
     return {
@@ -148,7 +266,8 @@ def api_verify(corps: dict) -> dict:
         "fichier_modifie": res.fichier_modifie,
         "sha256_actuel": res.sha256_actuel,
         "sha256_signe": res.sha256_signe,
-        "cle_concorde": res.infos.get("cle_publique_sha256") == cc.empreinte_cle_publique(cle),
+        "cle_concorde": res.cle_concorde,
+        "avertissements": res.avertissements,
     }
 
 
@@ -157,6 +276,8 @@ ROUTES = {
     "/api/inspect-key": api_inspect_key,
     "/api/sign": api_sign,
     "/api/verify": api_verify,
+    "/api/analyze": api_analyze,
+    "/api/trust": api_trust,
 }
 
 
@@ -181,10 +302,33 @@ class Gestionnaire(SimpleHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         super().end_headers()
 
+    def _requete_locale(self) -> bool:
+        """Refuse les requêtes envoyées par une autre page web ouverte dans le navigateur.
+
+        Sans ce contrôle, n'importe quel site pourrait appeler l'API locale
+        (par exemple pour faire approuver un certificat). On exige du JSON,
+        ce qui force le navigateur à demander une autorisation préalable (CORS)
+        que ce serveur n'accorde jamais, et une origine locale.
+        """
+        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            return False
+        port = self.server.server_address[1]
+        hote = self.headers.get("Host") or ""
+        # Un site piégé peut faire pointer son domaine vers 127.0.0.1 (DNS rebinding) :
+        # on n'accepte que les noms locaux.
+        if hote not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return False
+        origine = self.headers.get("Origin")
+        return origine is None or origine == f"http://{hote}"
+
     def do_POST(self) -> None:  # noqa: N802 (nom imposé par http.server)
         route = ROUTES.get(self.path)
         if route is None:
             self._json({"erreur": "Route inconnue."}, 404)
+            return
+        if not self._requete_locale():
+            self.close_connection = True
+            self._json({"erreur": "Requête refusée : origine non autorisée."}, 403)
             return
         try:
             longueur = int(self.headers.get("Content-Length") or 0)
@@ -201,10 +345,14 @@ class Gestionnaire(SimpleHTTPRequestHandler):
             self._json(route(corps))
         except ErreurAPI as e:
             self._json({"erreur": e.message}, e.statut)
+        except si.ErreurSignature as e:
+            self._json({"erreur": str(e)}, 400)
         except json.JSONDecodeError:
             self._json({"erreur": "Requête JSON invalide."}, 400)
-        except Exception as e:  # noqa: BLE001
-            self._json({"erreur": f"Erreur interne : {e}"}, 500)
+        except Exception:  # noqa: BLE001
+            # Le détail technique reste dans la console du serveur.
+            traceback.print_exc()
+            self._json({"erreur": "Erreur interne du serveur (détails dans la console)."}, 500)
 
     def _json(self, objet: dict, statut: int = 200) -> None:
         donnees = json.dumps(objet, ensure_ascii=False).encode("utf-8")

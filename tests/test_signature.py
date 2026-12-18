@@ -84,6 +84,159 @@ class TestSignature(unittest.TestCase):
             cc.generer_cles(1024)
 
 
+class TestCasLimites(unittest.TestCase):
+    """Fichier vide, signature absente ou corrompue, incohérences."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cle = cc.generer_cles(2048)
+        cls.autre_cle = cc.generer_cles(2048)
+
+    def setUp(self):
+        self.dossier = tempfile.mkdtemp()
+        self.doc = os.path.join(self.dossier, "document.txt")
+        with open(self.doc, "wb") as f:
+            f.write(b"contenu du document\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.dossier)
+
+    def _ecrire(self, nom, contenu: bytes) -> str:
+        chemin = os.path.join(self.dossier, nom)
+        with open(chemin, "wb") as f:
+            f.write(contenu)
+        return chemin
+
+    def _modifier_sig(self, **champs) -> str:
+        import json
+        sig = cc.signer_fichier(self.doc, self.cle)
+        with open(sig, encoding="utf-8") as f:
+            contenu = json.load(f)
+        contenu.update(champs)
+        with open(sig, "w", encoding="utf-8") as f:
+            json.dump(contenu, f)
+        return sig
+
+    def test_signer_fichier_vide(self):
+        vide = self._ecrire("vide.txt", b"")
+        with self.assertRaisesRegex(ValueError, "vide"):
+            cc.signer_fichier(vide, self.cle)
+        self.assertFalse(os.path.exists(vide + ".sig"))
+
+    def test_signer_donnees_vides(self):
+        with self.assertRaisesRegex(ValueError, "vide"):
+            cc.signer_donnees(b"", "vide.txt", self.cle)
+
+    def test_signer_un_dossier(self):
+        with self.assertRaisesRegex(ValueError, "dossier"):
+            cc.signer_fichier(self.dossier, self.cle)
+
+    def test_signer_fichier_introuvable(self):
+        with self.assertRaises(FileNotFoundError):
+            cc.signer_fichier(os.path.join(self.dossier, "absent.txt"), self.cle)
+
+    def test_verifier_sans_sig(self):
+        with self.assertRaisesRegex(ValueError, "Aucune signature trouvée"):
+            cc.verifier_fichier(self.doc, self.cle.public_key())
+
+    def test_sig_vide(self):
+        self._ecrire("document.txt.sig", b"")
+        with self.assertRaisesRegex(ValueError, "signature est vide"):
+            cc.verifier_fichier(self.doc, self.cle.public_key())
+
+    def test_sig_tronque(self):
+        sig = cc.signer_fichier(self.doc, self.cle)
+        with open(sig, "rb") as f:
+            debut = f.read(40)
+        self._ecrire("document.txt.sig", debut)
+        with self.assertRaisesRegex(ValueError, "JSON invalide"):
+            cc.verifier_fichier(self.doc, self.cle.public_key())
+
+    def test_sig_binaire(self):
+        self._ecrire("document.txt.sig", bytes(range(256)))
+        with self.assertRaisesRegex(ValueError, "illisible"):
+            cc.verifier_fichier(self.doc, self.cle.public_key())
+
+    def test_sha256_corrompu(self):
+        self._modifier_sig(sha256="abc")
+        with self.assertRaisesRegex(ValueError, "corrompu"):
+            cc.verifier_fichier(self.doc, self.cle.public_key())
+
+    def test_taille_differente(self):
+        self._modifier_sig(taille_fichier=999)
+        res = cc.verifier_fichier(self.doc, self.cle.public_key())
+        self.assertTrue(res.valide)  # la taille n'est pas signée : simple avertissement
+        self.assertTrue(any("Taille différente" in a for a in res.avertissements))
+
+    def test_fichier_tronque(self):
+        cc.signer_fichier(self.doc, self.cle)
+        with open(self.doc, "r+b") as f:
+            f.truncate(5)
+        res = cc.verifier_fichier(self.doc, self.cle.public_key())
+        self.assertFalse(res.valide)
+        self.assertTrue(res.fichier_modifie)
+        self.assertTrue(any("tronqué" in a for a in res.avertissements))
+
+    def test_signature_pour_un_autre_fichier(self):
+        sig = cc.signer_fichier(self.doc, self.cle)
+        autre = self._ecrire("autre.txt", b"contenu du document\n")  # même contenu, autre nom
+        res = cc.verifier_fichier(autre, self.cle.public_key(), sig)
+        self.assertTrue(res.valide)
+        self.assertTrue(any("document.txt" in a for a in res.avertissements))
+
+    def test_mauvaise_cle_message(self):
+        cc.signer_fichier(self.doc, self.cle)
+        res = cc.verifier_fichier(self.doc, self.autre_cle.public_key())
+        self.assertFalse(res.valide)
+        self.assertIs(res.cle_concorde, False)
+        self.assertIn("pas celle du signataire", res.message)
+
+    def test_verification_ok_sans_avertissement(self):
+        cc.signer_fichier(self.doc, self.cle)
+        res = cc.verifier_fichier(self.doc, self.cle.public_key())
+        self.assertTrue(res.valide)
+        self.assertIs(res.cle_concorde, True)
+        self.assertEqual(res.avertissements, [])
+
+
+class TestAPIWeb(unittest.TestCase):
+    """Messages renvoyés par le serveur web pour les cas limites."""
+
+    @classmethod
+    def setUpClass(cls):
+        import web_server
+        cls.ws = web_server
+        cle = cc.generer_cles(2048)
+        prive, public = cc.cles_en_pem(cle)
+        cls.prive, cls.public = prive.decode(), public.decode()
+
+    def test_signer_fichier_vide(self):
+        with self.assertRaises(self.ws.ErreurAPI) as ctx:
+            self.ws.api_sign({"fichier": "", "nom": "vide.txt", "cle_privee": self.prive})
+        self.assertIn("vide", ctx.exception.message)
+
+    def test_fichier_absent(self):
+        with self.assertRaises(self.ws.ErreurAPI) as ctx:
+            self.ws.api_sign({"cle_privee": self.prive})
+        self.assertIn("manquant", ctx.exception.message)
+
+    def test_verifier_avec_avertissements(self):
+        import base64
+        b64 = base64.b64encode(b"bonjour").decode()
+        sig = cc.signer_donnees(b"bonjour", "a.txt", cc.cle_privee_depuis_pem(self.prive.encode()))
+        r = self.ws.api_verify({"fichier": b64, "nom": "b.txt", "signature": sig, "cle_publique": self.public})
+        self.assertTrue(r["valide"])
+        self.assertTrue(r["cle_concorde"])
+        self.assertEqual(len(r["avertissements"]), 1)
+
+    def test_verifier_fichier_vide(self):
+        import base64
+        sig = cc.signer_donnees(b"x", "a.txt", cc.cle_privee_depuis_pem(self.prive.encode()))
+        r = self.ws.api_verify({"fichier": "", "nom": "a.txt", "signature": sig, "cle_publique": self.public})
+        self.assertFalse(r["valide"])
+        self.assertTrue(any("vide" in a for a in r["avertissements"]))
+
+
 class TestRSAManuel(unittest.TestCase):
     def test_signature_manuelle(self):
         pub, priv = rsa_manuel.generer_cles(1024)
@@ -98,3 +251,309 @@ class TestRSAManuel(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSignaturesIntegrees(unittest.TestCase):
+    """Certificat X.509, PDF (PAdES), CMS (.p7s) et Authenticode."""
+
+    @classmethod
+    def setUpClass(cls):
+        import warnings
+        warnings.simplefilter("ignore")
+        from signature_tool import signatures_integrees as si
+        cls.si = si
+        cls.cle = cc.generer_cles(2048)
+        cls.cert = si.creer_certificat(cls.cle, "Alice Test")
+        cls.pdf = cls._pdf_vierge()
+
+    @staticmethod
+    def _pdf_vierge() -> bytes:
+        from io import BytesIO
+        from pyhanko.pdf_utils import generic, writer
+        w = writer.PdfFileWriter()
+        w.insert_page(generic.DictionaryObject({
+            generic.NameObject("/Type"): generic.NameObject("/Page"),
+            generic.NameObject("/MediaBox"): generic.ArrayObject([generic.NumberObject(x) for x in (0, 0, 595, 842)]),
+        }))
+        b = BytesIO()
+        w.write(b)
+        return b.getvalue()
+
+    def _approuve(self):
+        """Simule l'ajout du certificat aux racines de confiance de Windows."""
+        from unittest import mock
+        from signature_tool import revocation
+        return mock.patch.object(revocation, "racines", return_value=(self.cert,))
+
+    def test_certificat_limite_a_la_signature(self):
+        from cryptography import x509
+        from cryptography.x509.oid import ExtendedKeyUsageOID
+        bc = self.cert.extensions.get_extension_for_class(x509.BasicConstraints).value
+        self.assertFalse(bc.ca)
+        eku = self.cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+        self.assertIn(ExtendedKeyUsageOID.CODE_SIGNING, eku)
+        self.assertNotIn(ExtendedKeyUsageOID.SERVER_AUTH, eku)
+
+    def test_pfx_aller_retour(self):
+        pfx = self.si.exporter_pfx(self.cle, self.cert, "mdp")
+        cle, cert = self.si.charger_pfx(pfx, "mdp")
+        self.assertEqual(cert, self.cert)
+        with self.assertRaises(self.si.ErreurSignature):
+            self.si.charger_pfx(pfx, "faux")
+
+    def test_pdf_signe_non_approuve_puis_approuve(self):
+        signe = self.si.signer(self.pdf, "doc.pdf", self.cle, self.cert, "Test")
+        self.assertEqual(signe["type"], "pdf")
+        r = self.si.analyser(signe["contenu"], signe["nom"])
+        self.assertEqual([s["statut"] for s in r["signatures"]], ["non_approuve"])
+        self.assertEqual(r["signatures"][0]["certificat"]["titulaire"], "Alice Test")
+        with self._approuve():
+            r = self.si.analyser(signe["contenu"], signe["nom"])
+        self.assertEqual(r["signatures"][0]["statut"], "valide")
+
+    def test_pdf_modifie(self):
+        signe = bytearray(self.si.signer(self.pdf, "doc.pdf", self.cle, self.cert)["contenu"])
+        i = signe.find(b"/MediaBox")
+        signe[i + 12] = ord("9")
+        r = self.si.analyser(bytes(signe), "doc-signe.pdf")
+        self.assertEqual(r["signatures"][0]["statut"], "modifie")
+
+    def test_pdf_non_signe(self):
+        r = self.si.analyser(self.pdf, "doc.pdf")
+        self.assertEqual(r["signatures"], [])
+        self.assertTrue(r["remarques"])
+
+    def test_cms_detachee(self):
+        txt = b"Contrat : Alice paie 100 euros a Bob.\n"
+        p7s = self.si.signer(txt, "contrat.txt", self.cle, self.cert)
+        self.assertEqual(p7s["nom"], "contrat.txt.p7s")
+        with self._approuve():
+            ok = self.si.analyser(txt, "contrat.txt", p7s["contenu"], p7s["nom"])
+            ko = self.si.analyser(txt.replace(b"100", b"900"), "contrat.txt", p7s["contenu"], p7s["nom"])
+        self.assertEqual(ok["signatures"][0]["statut"], "valide")
+        self.assertIsNotNone(ok["signatures"][0]["date"])
+        self.assertEqual(ko["signatures"][0]["statut"], "modifie")
+
+    def test_p7s_d_un_autre_fichier(self):
+        p7s = self.si.signer(b"contenu de test", "test.txt", self.cle, self.cert)
+        r = self.si.analyser(b"un autre document", "portfolio.docx", p7s["contenu"], p7s["nom"])
+        self.assertEqual(r["signatures"][0]["statut"], "autre_fichier")
+        self.assertIn("test.txt", r["signatures"][0]["message"])
+
+    def test_p7s_meme_nom_contenu_modifie(self):
+        p7s = self.si.signer(b"contenu de test", "test.txt", self.cle, self.cert)
+        r = self.si.analyser(b"contenu modifie", "test.txt", p7s["contenu"], p7s["nom"])
+        self.assertEqual(r["signatures"][0]["statut"], "modifie")
+
+    def test_p7s_fichier_renomme(self):
+        p7s = self.si.signer(b"contenu de test", "test.txt", self.cle, self.cert)
+        r = self.si.analyser(b"contenu de test", "copie.txt", p7s["contenu"], p7s["nom"])
+        self.assertEqual(r["signatures"][0]["statut"], "non_approuve")
+        self.assertIn("renommé", r["signatures"][0]["avertissement"])
+
+    def test_p7s_seul(self):
+        p7s = self.si.signer(b"x", "a.txt", self.cle, self.cert)["contenu"]
+        r = self.si.analyser(p7s, "a.txt.p7s")
+        self.assertEqual(r["signatures"][0]["statut"], "a_completer")
+        self.assertEqual(r["signatures"][0]["certificat"]["titulaire"], "Alice Test")
+
+    def test_fichier_texte_sans_signature(self):
+        r = self.si.analyser(b"bonjour", "test.txt")
+        self.assertEqual(r["signatures"], [])
+        self.assertIn("ne peut pas contenir", r["remarques"][0])
+
+    def test_ancien_sig_demande_la_cle(self):
+        import json
+        infos = cc.signer_donnees(b"bonjour", "a.txt", self.cle, "Alice")
+        r = self.si.analyser(b"bonjour", "a.txt", json.dumps(infos).encode(), "a.txt.sig")
+        self.assertEqual(r["signatures"][0]["statut"], "cle_requise")
+
+    @unittest.skipUnless(sys.platform == "win32", "Authenticode nécessite Windows")
+    def test_authenticode_ps1(self):
+        ps1 = b"Write-Output 'bonjour'\r\n"
+        signe = self.si.signer(ps1, "script.ps1", self.cle, self.cert)
+        self.assertEqual(signe["type"], "authenticode")
+        self.assertIn(b"SIG # Begin signature block", signe["contenu"])
+        r = self.si.analyser(signe["contenu"], signe["nom"])
+        self.assertEqual(r["signatures"][0]["certificat"]["titulaire"], "Alice Test")
+        self.assertIn(r["signatures"][0]["statut"], ("non_approuve", "valide"))
+        modifie = signe["contenu"].replace(b"bonjour", b"bonsoir")
+        self.assertEqual(self.si.analyser(modifie, signe["nom"])["signatures"][0]["statut"], "modifie")
+
+
+class TestGardeOrigine(unittest.TestCase):
+    """Le serveur refuse les requêtes envoyées par une autre page web."""
+
+    def _gestionnaire(self, entetes):
+        import web_server
+        g = web_server.Gestionnaire.__new__(web_server.Gestionnaire)
+        g.headers = entetes
+        g.server = type("S", (), {"server_address": ("127.0.0.1", 8765)})()
+        return g
+
+    def test_origines(self):
+        json_local = {"Content-Type": "application/json", "Host": "127.0.0.1:8765"}
+        self.assertTrue(self._gestionnaire(json_local)._requete_locale())
+        self.assertTrue(self._gestionnaire({**json_local, "Origin": "http://127.0.0.1:8765"})._requete_locale())
+        self.assertFalse(self._gestionnaire({**json_local, "Origin": "https://evil.example"})._requete_locale())
+        self.assertFalse(self._gestionnaire({**json_local, "Host": "evil.example:8765"})._requete_locale())
+        self.assertFalse(self._gestionnaire({**json_local, "Content-Type": "text/plain"})._requete_locale())
+
+
+class TestRevocation(unittest.TestCase):
+    """Chaîne de certification, OCSP et CRL avec une fausse autorité de certification."""
+
+    @classmethod
+    def setUpClass(cls):
+        import datetime as dt
+        import warnings
+        warnings.simplefilter("ignore")
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.x509.oid import AuthorityInformationAccessOID, NameOID
+        from signature_tool import revocation, signatures_integrees as si
+        cls.rv, cls.si, cls.x509, cls.hashes = revocation, si, x509, hashes
+        cls.now = dt.datetime.now(dt.timezone.utc)
+        jour = dt.timedelta(days=1)
+
+        cls.cle_ca = cc.generer_cles(2048)
+        nom_ca = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Autorité Test")])
+        cls.ca = (x509.CertificateBuilder().subject_name(nom_ca).issuer_name(nom_ca)
+                  .public_key(cls.cle_ca.public_key()).serial_number(1)
+                  .not_valid_before(cls.now - jour).not_valid_after(cls.now + 365 * jour)
+                  .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+                  .sign(cls.cle_ca, hashes.SHA256()))
+        cls.cle = cc.generer_cles(2048)
+        cls.feuille = (x509.CertificateBuilder()
+                       .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Bob Signataire")]))
+                       .issuer_name(nom_ca).public_key(cls.cle.public_key()).serial_number(4242)
+                       .not_valid_before(cls.now - jour).not_valid_after(cls.now + 30 * jour)
+                       .add_extension(x509.AuthorityInformationAccess([x509.AccessDescription(
+                           AuthorityInformationAccessOID.OCSP,
+                           x509.UniformResourceIdentifier("http://ocsp.exemple.test"))]), critical=False)
+                       .add_extension(x509.CRLDistributionPoints([x509.DistributionPoint(
+                           [x509.UniformResourceIdentifier("http://crl.exemple.test/ca.crl")], None, None, None)]),
+                           critical=False)
+                       .sign(cls.cle_ca, hashes.SHA256()))
+
+    def setUp(self):
+        from unittest import mock
+        self.rv._cache.clear()
+        self.patches = [mock.patch.object(self.rv, "racines", return_value=(self.ca,)),
+                        mock.patch.object(self.rv, "intermediaires", return_value=())]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+
+    def _ocsp(self, statut, faux=False):
+        import datetime as dt
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.x509 import ocsp
+        x509 = self.x509
+        revoque = statut == ocsp.OCSPCertStatus.REVOKED
+        b = (ocsp.OCSPResponseBuilder()
+             .add_response(cert=self.feuille, issuer=self.ca, algorithm=self.hashes.SHA1(), cert_status=statut,
+                           this_update=self.now, next_update=self.now + dt.timedelta(days=1),
+                           revocation_time=self.now - dt.timedelta(hours=2) if revoque else None,
+                           revocation_reason=x509.ReasonFlags.key_compromise if revoque else None)
+             )
+        cle, repondeur = self.cle_ca, self.ca
+        if faux:  # un imposteur qui se fait passer pour l'autorité, avec sa propre clé
+            cle = cc.generer_cles(2048)
+            repondeur = (x509.CertificateBuilder().subject_name(self.ca.subject).issuer_name(self.ca.subject)
+                         .public_key(cle.public_key()).serial_number(2)
+                         .not_valid_before(self.ca.not_valid_before_utc).not_valid_after(self.ca.not_valid_after_utc)
+                         .sign(cle, self.hashes.SHA256()))
+        b = b.responder_id(ocsp.OCSPResponderEncoding.HASH, repondeur).certificates([repondeur])
+        return b.sign(cle, self.hashes.SHA256()).public_bytes(serialization.Encoding.DER)
+
+    def _crl(self, revoque):
+        import datetime as dt
+        from cryptography.hazmat.primitives import serialization
+        x509 = self.x509
+        b = (x509.CertificateRevocationListBuilder().issuer_name(self.ca.subject)
+             .last_update(self.now).next_update(self.now + dt.timedelta(days=1)))
+        if revoque:
+            b = b.add_revoked_certificate(
+                x509.RevokedCertificateBuilder().serial_number(self.feuille.serial_number)
+                .revocation_date(self.now - dt.timedelta(hours=1))
+                .add_extension(x509.CRLReason(x509.ReasonFlags.superseded), critical=False).build())
+        return b.sign(self.cle_ca, self.hashes.SHA256()).public_bytes(serialization.Encoding.DER)
+
+    def _reseau(self, ocsp=None, crl=None):
+        from unittest import mock
+
+        def poste(url, donnees, type_contenu):
+            if ocsp is None:
+                raise OSError("injoignable")
+            return ocsp
+
+        def lit(url, taille_max=0):
+            if crl is None:
+                raise OSError("injoignable")
+            return crl
+        return mock.patch.multiple(self.rv, _http_post=poste, _http_get=lit)
+
+    def test_ocsp_bon(self):
+        from cryptography.x509 import ocsp
+        with self._reseau(ocsp=self._ocsp(ocsp.OCSPCertStatus.GOOD)):
+            r = self.rv.analyser_chaine(self.feuille)
+        self.assertTrue(r["approuvee"])
+        self.assertEqual(r["revocation"]["etat"], "bon")
+        self.assertEqual(r["revocation"]["source"], "OCSP")
+        self.assertEqual([e["role"] for e in r["chaine"]], ["signataire", "racine"])
+
+    def test_ocsp_revoque(self):
+        from cryptography.x509 import ocsp
+        with self._reseau(ocsp=self._ocsp(ocsp.OCSPCertStatus.REVOKED)):
+            r = self.rv.analyser_chaine(self.feuille)
+        self.assertEqual(r["revocation"]["etat"], "revoque")
+        self.assertEqual(r["revocation"]["raison"], "clé privée compromise")
+
+    def test_ocsp_falsifie_ignore_puis_crl(self):
+        from cryptography.x509 import ocsp
+        faux = self._ocsp(ocsp.OCSPCertStatus.REVOKED, faux=True)
+        with self._reseau(ocsp=faux, crl=self._crl(revoque=False)):
+            r = self.rv.analyser_chaine(self.feuille)
+        self.assertEqual(r["revocation"]["etat"], "bon")
+        self.assertEqual(r["revocation"]["source"], "CRL")
+
+    def test_crl_revoque_quand_ocsp_injoignable(self):
+        with self._reseau(crl=self._crl(revoque=True)):
+            r = self.rv.analyser_chaine(self.feuille)
+        self.assertEqual(r["revocation"]["etat"], "revoque")
+        self.assertEqual(r["revocation"]["source"], "CRL")
+        self.assertEqual(r["revocation"]["raison"], "certificat remplacé")
+
+    def test_inconnu_hors_ligne(self):
+        with self._reseau():
+            r = self.rv.analyser_chaine(self.feuille)
+        self.assertEqual(r["revocation"]["etat"], "inconnu")
+        self.assertIn("injoignable", r["revocation"]["detail"])
+
+    def test_auto_signe_sans_objet(self):
+        r = self.rv.analyser_chaine(self.ca)
+        self.assertEqual(r["revocation"]["etat"], "sans_objet")
+
+    def test_signature_cms_avec_certificat_revoque(self):
+        from cryptography.x509 import ocsp
+        p7s = self.si.signer_cms(b"contrat", self.cle, self.feuille)
+        with self._reseau(ocsp=self._ocsp(ocsp.OCSPCertStatus.REVOKED)):
+            r = self.si.analyser(b"contrat", "contrat.txt", p7s, "contrat.txt.p7s")
+        self.assertEqual(r["signatures"][0]["statut"], "revoque")
+        self.assertEqual(r["signatures"][0]["revocation"]["etat"], "revoque")
+
+    def test_signature_cms_valide_par_autorite(self):
+        from cryptography.x509 import ocsp
+        p7s = self.si.signer_cms(b"contrat", self.cle, self.feuille)
+        with self._reseau(ocsp=self._ocsp(ocsp.OCSPCertStatus.GOOD)):
+            r = self.si.analyser(b"contrat", "contrat.txt", p7s, "contrat.txt.p7s")
+        self.assertEqual(r["signatures"][0]["statut"], "valide")
+
+    def test_urls_locales_refusees(self):
+        for url in ("http://127.0.0.1/ocsp", "http://192.168.1.1/crl", "file:///C:/Windows/win.ini",
+                    "ftp://exemple.com/x", "http://localhost/x"):
+            self.assertFalse(self.rv._url_autorisee(url), url)

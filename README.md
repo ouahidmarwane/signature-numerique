@@ -31,7 +31,47 @@ pip install -r requirements.txt
 python web_server.py
 ```
 Ouvre `http://127.0.0.1:8765` dans le navigateur. Trois étapes : **Clés** → **Signer** →
-**Vérifier** (raccourcis clavier 1, 2, 3). Le document est présenté comme une feuille
+**Vérifier** (raccourcis clavier 1, 2, 3).
+
+L'interface web produit de **vraies signatures**, reconnues par d'autres logiciels, grâce à
+un certificat X.509 (auto-signé, au nom du titulaire, exportable en `.pfx` et `.cer`) :
+
+| Fichier signé | Signature | Où la voir |
+|---|---|---|
+| PDF | PAdES, intégrée au PDF | panneau « Signatures » d'Acrobat Reader / Edge |
+| `.exe`, `.dll`, `.msi`, `.ps1`, `.vbs`… | Authenticode, intégrée | Windows : Propriétés › Signatures numériques |
+| tout autre fichier (`.txt`, `.docx`…) | CMS / PKCS#7 détachée (`.p7s`) | à joindre au fichier ; lisible par OpenSSL, etc. |
+
+Un fichier texte n'a aucun endroit où ranger une signature : il ne peut pas en afficher
+dans l'onglet de Windows, d'où le `.p7s` à côté.
+
+**Vérifier** accepte n'importe quel fichier reçu : ses signatures intégrées sont lues et
+contrôlées (signataire, date, intégrité, confiance), ou celles du `.p7s` / `.sig` fourni.
+
+**Autorité de certification et révocation.** Pour chaque signature, la chaîne de
+certificats est reconstruite jusqu'à une autorité racine (CA) du magasin Windows, en
+téléchargeant si besoin les autorités intermédiaires (extension *Authority Information
+Access*). Chaque certificat de la chaîne est ensuite contrôlé en ligne :
+**OCSP** d'abord (réponse signée par l'autorité, vérifiée), puis la **CRL** (liste de
+révocation signée) si OCSP ne répond pas. Résultat affiché :
+
+| État | Signification |
+|---|---|
+| Valide | aucun certificat de la chaîne n'est révoqué (source : OCSP ou CRL) |
+| Révoqué | date et raison (clé compromise, certificat remplacé…) ; la signature est rejetée |
+| Inconnu | pas de réponse fiable : hors ligne, pas d'URL OCSP/CRL, réponse invalide ou périmée |
+| Sans objet | certificat auto-signé : aucune autorité ne peut le révoquer |
+
+Les adresses OCSP/CRL viennent du fichier reçu : seules les adresses Internet en http(s)
+sont contactées, jamais le réseau local.
+
+**Confiance.** Un certificat auto-signé est inconnu de Windows : ses signatures sont
+mathématiquement valides mais « non approuvées ». Le bouton **Faire confiance** (étape Clés)
+l'ajoute aux certificats de confiance du compte Windows (Windows demande confirmation) ;
+**Retirer** l'enlève. Le certificat est limité à la signature (pas d'autorité de
+certification, pas d'authentification de serveur). Acrobat Reader utilise son propre
+magasin de confiance : il faut l'y ajouter à part, ou activer l'intégration Windows dans
+ses préférences. Le document est présenté comme une feuille
 éclairée par une lampe qui suit la souris ; l'empreinte SHA-256 s'affiche en grille de
 64 caractères, un sceau se pose à la signature, et à la vérification les caractères qui
 diffèrent sont surlignés en rouge avec un tampon « Modifié ». Le serveur n'écoute que
@@ -71,6 +111,9 @@ publique, signature falsifiée, clé chiffrée par mot de passe, RSA manuel.
 ## Structure
 ```
 signature_tool/crypto_core.py   hachage, clés, signature, vérification
+signature_tool/signatures_integrees.py
+                                certificat X.509, signatures PDF / Authenticode / .p7s, analyse
+signature_tool/revocation.py    chaîne de certification, OCSP, CRL
 signature_tool/rsa_manuel.py    RSA pédagogique from scratch
 main.py                         ligne de commande
 gui.py                          interface graphique Tkinter

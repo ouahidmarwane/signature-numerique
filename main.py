@@ -34,17 +34,29 @@ def cmd_keygen(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_sign(args: argparse.Namespace) -> int:
+def _charger_cle_privee(chemin: str, mdp: str | None):
     try:
-        cle = cc.charger_cle_privee(args.cle, args.mdp)
-    except TypeError:
-        if args.mdp:
-            # Mot de passe fourni alors que la clé n'est pas chiffrée
-            cle = cc.charger_cle_privee(args.cle, None)
-        else:
+        try:
+            return cc.charger_cle_privee(chemin, mdp)
+        except TypeError:
+            if mdp:
+                # Mot de passe fourni alors que la clé n'est pas chiffrée
+                return cc.charger_cle_privee(chemin, None)
             # La clé est chiffrée et aucun mot de passe n'a été donné
-            mdp = getpass.getpass("Mot de passe de la clé privée : ")
-            cle = cc.charger_cle_privee(args.cle, mdp)
+            return cc.charger_cle_privee(chemin, getpass.getpass("Mot de passe de la clé privée : "))
+    except ValueError:
+        raise ValueError(f"Clé privée illisible ou mot de passe incorrect : {chemin}") from None
+
+
+def _charger_cle_publique(chemin: str):
+    try:
+        return cc.charger_cle_publique(chemin)
+    except ValueError:
+        raise ValueError(f"Clé publique illisible : {chemin}") from None
+
+
+def cmd_sign(args: argparse.Namespace) -> int:
+    cle = _charger_cle_privee(args.cle, args.mdp)
     sortie = cc.signer_fichier(args.fichier, cle, args.sortie, args.nom or "")
     print(f"SHA-256   : {cc.sha256_fichier(args.fichier).hex()}")
     print(f"Signature : {sortie}")
@@ -52,9 +64,11 @@ def cmd_sign(args: argparse.Namespace) -> int:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
-    cle = cc.charger_cle_publique(args.cle)
+    cle = _charger_cle_publique(args.cle)
     res = cc.verifier_fichier(args.fichier, cle, args.signature)
     print(res.message)
+    for a in res.avertissements:
+        print(f"  ATTENTION : {a}")
     print(f"  SHA-256 actuel : {res.sha256_actuel}")
     print(f"  SHA-256 signé  : {res.sha256_signe}")
     if res.infos.get("signataire"):
@@ -125,6 +139,13 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(args)
     except FileNotFoundError as e:
         print(f"Erreur : fichier introuvable : {e.filename}", file=sys.stderr)
+    except PermissionError as e:
+        print(f"Erreur : accès refusé au fichier : {e.filename} "
+              "(droits insuffisants, ou fichier ouvert dans un autre programme)", file=sys.stderr)
+    except IsADirectoryError as e:
+        print(f"Erreur : « {e.filename} » est un dossier, pas un fichier.", file=sys.stderr)
+    except OSError as e:
+        print(f"Erreur de lecture/écriture : {e.strerror or e} ({e.filename})", file=sys.stderr)
     except ValueError as e:
         print(f"Erreur : {e}", file=sys.stderr)
     return 2

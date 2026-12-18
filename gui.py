@@ -133,6 +133,8 @@ class Application(tk.Tk):
                 else:
                     raise ValueError("Cette clé privée est protégée : saisissez le mot de passe.")
             doc = self.fichier_a_signer.get()
+            if not doc:
+                raise ValueError("Choisissez d'abord le document à signer.")
             sig = cc.signer_fichier(doc, cle, signataire=self.nom.get())
             infos = cc.lire_signature(sig)
             self._afficher(self.res_sign, [
@@ -146,6 +148,8 @@ class Application(tk.Tk):
             ], "ok")
             self.fichier_a_verifier.set(doc)
             self.fichier_sig.set(sig)
+        except PermissionError as e:
+            self._afficher(self.res_sign, [f"Accès refusé : {e.filename} (fichier ouvert ailleurs ?)"], "ko")
         except FileNotFoundError as e:
             self._afficher(self.res_sign, [f"Fichier introuvable : {e.filename}"], "ko")
         except Exception as e:  # noqa: BLE001
@@ -169,17 +173,24 @@ class Application(tk.Tk):
 
     def _verifier(self):
         try:
+            if not self.fichier_a_verifier.get():
+                raise ValueError("Choisissez d'abord le document à vérifier.")
+            if not self.cle_publique.get():
+                raise ValueError("Choisissez la clé publique du signataire.")
             cle = cc.charger_cle_publique(self.cle_publique.get())
             sig = self.fichier_sig.get() or None
             res = cc.verifier_fichier(self.fichier_a_verifier.get(), cle, sig)
             lignes = [
                 res.message,
+                *[f"ATTENTION : {a}" for a in res.avertissements],
                 f"SHA-256 actuel : {res.sha256_actuel}",
                 f"SHA-256 signé  : {res.sha256_signe}",
                 f"Signataire     : {res.infos.get('signataire') or '-'}",
                 f"Date (UTC)     : {res.infos.get('date', '?')}",
             ]
             self._afficher(self.res_verif, lignes, "ok" if res.valide else "ko")
+        except PermissionError as e:
+            self._afficher(self.res_verif, [f"Accès refusé : {e.filename} (fichier ouvert ailleurs ?)"], "ko")
         except FileNotFoundError as e:
             self._afficher(self.res_verif, [f"Fichier introuvable : {e.filename}"], "ko")
         except Exception as e:  # noqa: BLE001
