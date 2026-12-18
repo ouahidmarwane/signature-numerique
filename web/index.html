@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Signature numérique — SHA-256 et RSA</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:opsz,wght@6..72,400;6..72,500&display=swap">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- Icônes (lucide) et sceau en laiton -->
+<svg class="sprite" aria-hidden="true">
+  <defs>
+    <linearGradient id="brass-rim" x1="15%" y1="8%" x2="85%" y2="92%">
+      <stop offset="0" stop-color="#fbefc9"/>
+      <stop offset=".38" stop-color="#c79d50"/>
+      <stop offset=".74" stop-color="#7a5720"/>
+      <stop offset="1" stop-color="#3d2a0d"/>
+    </linearGradient>
+    <radialGradient id="brass-face" cx="36%" cy="30%" r="80%">
+      <stop offset="0" stop-color="#f7e9c0"/>
+      <stop offset=".3" stop-color="#dcbb70"/>
+      <stop offset=".7" stop-color="#a57b35"/>
+      <stop offset="1" stop-color="#674818"/>
+    </radialGradient>
+    <radialGradient id="brass-spec">
+      <stop offset="0" stop-color="#fff" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="ink" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="2" seed="7" result="bruit"/>
+      <feColorMatrix in="bruit" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -3 0 0 0 2.4" result="masque"/>
+      <feComposite in="SourceGraphic" in2="masque" operator="in"/>
+    </filter>
+  </defs>
+
+  <symbol id="i-key" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></symbol>
+  <symbol id="i-file-check" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m9 15 2 2 4-4"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+
+  <symbol id="seal" viewBox="0 0 120 120">
+    <circle cx="60" cy="60" r="57" fill="url(#brass-rim)"/>
+    <circle cx="60" cy="60" r="51" fill="url(#brass-face)"/>
+    <circle cx="60" cy="60" r="43.6" fill="none" stroke="#5c4116" stroke-opacity=".55" stroke-width="1.2"/>
+    <circle cx="60" cy="60" r="42.4" fill="none" stroke="#fff4d6" stroke-opacity=".35"/>
+    <path id="seal-arc" d="M60 60m-46.5 0a46.5 46.5 0 1 1 93 0a46.5 46.5 0 1 1-93 0" fill="none"/>
+    <text font-family="JetBrains Mono, Consolas, monospace" font-size="7.2" letter-spacing="1.5" fill="#4a340e" fill-opacity=".78">
+      <textPath href="#seal-arc">SHA-256 · RSA-PSS · SCEAU NUMÉRIQUE ·</textPath>
+    </text>
+    <path d="M42 61l12 12 24-26" fill="none" stroke="#fff4d6" stroke-opacity=".5" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" transform="translate(.9 1.1)"/>
+    <path d="M42 61l12 12 24-26" fill="none" stroke="#573d12" stroke-opacity=".82" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+    <ellipse cx="45" cy="36" rx="27" ry="12" fill="url(#brass-spec)" transform="rotate(-28 45 36)"/>
+  </symbol>
+</svg>
+
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.25"/><circle cx="12" cy="12" r="5.75"/><path d="m9.75 12.1 1.6 1.6 3-3.2"/></svg>
+      <span>Signature numérique</span>
+    </div>
+
+    <nav class="nav" aria-label="Étapes">
+      <div class="nav-label">Étapes</div>
+      <button class="nav-item" data-view="cles" aria-current="page">
+        <svg class="ico"><use href="#i-key"/></svg><span>Clés</span>
+        <svg class="ico done" hidden><use href="#i-check"/></svg><kbd>1</kbd>
+      </button>
+      <button class="nav-item" data-view="signer">
+        <svg class="ico"><use href="#i-pen"/></svg><span>Signer</span>
+        <svg class="ico done" hidden><use href="#i-check"/></svg><kbd>2</kbd>
+      </button>
+      <button class="nav-item" data-view="verifier">
+        <svg class="ico"><use href="#i-shield"/></svg><span>Vérifier</span>
+        <svg class="ico done" hidden><use href="#i-check"/></svg><kbd>3</kbd>
+      </button>
+    </nav>
+
+    <section class="side-key">
+      <div class="nav-label">Clé active</div>
+      <div class="side-card">
+        <div class="side-empty" id="side-empty">Aucune clé chargée</div>
+        <div id="side-filled" hidden>
+          <div class="side-fp" id="side-fp"></div>
+          <div class="side-meta" id="side-meta"></div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="side-foot">RSA-PSS · SHA-256<br>Traitement local sur 127.0.0.1</footer>
+  </aside>
+
+  <main class="main">
+
+    <!-- ============================== Clés ============================== -->
+    <section class="view" id="view-cles">
+      <header class="page-head">
+        <h1>Paire de clés</h1>
+        <p>La clé privée signe, la clé publique permet à n'importe qui de vérifier</p>
+      </header>
+
+      <div class="workspace">
+        <div class="panel">
+          <div class="field">
+            <span class="field-label">Taille de clé</span>
+            <div class="seg" id="k-seg" role="group" aria-label="Taille de clé">
+              <button type="button" data-v="2048" aria-pressed="true">2048</button>
+              <button type="button" data-v="3072" aria-pressed="false">3072</button>
+              <button type="button" data-v="4096" aria-pressed="false">4096</button>
+            </div>
+            <span class="hint">4096 bits est plus robuste mais plus lent à générer</span>
+          </div>
+
+          <div class="field">
+            <label for="k-mdp">Mot de passe de la clé privée</label>
+            <input class="input" id="k-mdp" type="password" autocomplete="new-password" placeholder="Facultatif">
+          </div>
+
+          <button class="btn btn-primary" id="k-gen"><span class="spin"></span><span class="lbl">Générer la paire</span></button>
+          <div class="status" id="k-status" hidden><i class="dot"></i><span class="txt"></span></div>
+
+          <div class="files" id="k-files" hidden>
+            <div class="file-row">
+              <svg class="ico"><use href="#i-lock"/></svg>
+              <span class="fr-body"><span class="name">cle_privee.pem</span><span class="meta" id="k-priv-meta">Non chiffrée</span></span>
+              <button class="btn btn-secondary btn-sm" id="dl-priv"><svg class="ico"><use href="#i-download"/></svg><span>Télécharger</span></button>
+            </div>
+            <div class="file-row">
+              <svg class="ico"><use href="#i-key"/></svg>
+              <span class="fr-body"><span class="name">cle_publique.pem</span><span class="meta">À partager</span></span>
+              <button class="btn btn-secondary btn-sm" id="dl-pub"><svg class="ico"><use href="#i-download"/></svg><span>Télécharger</span></button>
+            </div>
+          </div>
+
+          <div class="divider"><span>ou</span></div>
+
+          <button class="btn btn-secondary" id="k-import-btn"><svg class="ico"><use href="#i-upload"/></svg><span>Importer une clé .pem</span></button>
+          <input type="file" id="k-import" accept=".pem,.key,.pub,text/plain" hidden>
+          <p class="hint">Pour une clé privée chiffrée, saisissez d'abord son mot de passe ci-dessus</p>
+        </div>
+
+        <div class="stage">
+          <div class="sheet-wrap">
+            <article class="sheet">
+              <header class="sheet-head"><span>Certificat de clé</span><span id="k-no">RSA</span></header>
+              <h2 class="sheet-title" id="k-title">Aucune clé</h2>
+              <p class="sheet-sub" id="k-sub">Générez une paire ou importez un fichier .pem</p>
+              <dl class="sheet-meta">
+                <div><dt>Taille</dt><dd id="k-taille">—</dd></div>
+                <div><dt>Exposant</dt><dd id="k-exp">—</dd></div>
+                <div><dt>Clé privée</dt><dd id="k-prot">—</dd></div>
+              </dl>
+              <div class="hash-label">Empreinte SHA-256 de la clé publique</div>
+              <div class="hash" id="k-grid"></div>
+              <footer class="sheet-foot" id="k-foot">-----BEGIN PUBLIC KEY-----</footer>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Signer ============================== -->
+    <section class="view" id="view-signer" hidden>
+      <header class="page-head">
+        <h1>Signer un document</h1>
+        <p>L'empreinte SHA-256 du fichier est signée avec votre clé privée</p>
+      </header>
+
+      <div class="workspace">
+        <div class="panel">
+          <div class="field">
+            <span class="field-label">Document</span>
+            <div class="drop" id="s-drop">
+              <input type="file" id="s-file" aria-label="Choisir le document à signer">
+              <span class="ico-box"><svg class="ico"><use href="#i-upload"/></svg></span>
+              <span class="drop-txt">
+                <span class="drop-title" id="s-drop-title">Déposer un fichier ou parcourir</span>
+                <span class="drop-meta" id="s-drop-meta">Tout format, 48 Mo maximum</span>
+              </span>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Clé privée</span>
+            <div class="keyslot" id="s-key"></div>
+          </div>
+
+          <div class="field">
+            <label for="s-nom">Nom du signataire</label>
+            <input class="input" id="s-nom" placeholder="Facultatif" autocomplete="name">
+          </div>
+
+          <button class="btn btn-primary" id="s-go" disabled><span class="spin"></span><span class="lbl">Signer le document</span></button>
+          <div class="status" id="s-status" hidden><i class="dot"></i><span class="txt"></span></div>
+
+          <div class="files" id="s-files" hidden>
+            <div class="file-row">
+              <svg class="ico"><use href="#i-file-check"/></svg>
+              <span class="fr-body"><span class="name" id="s-sig-name">document.sig</span><span class="meta">Signature au format JSON</span></span>
+              <button class="btn btn-secondary btn-sm" id="s-dl"><svg class="ico"><use href="#i-download"/></svg><span>Télécharger</span></button>
+            </div>
+            <button class="btn btn-secondary" id="s-to-verify"><span>Vérifier ce document</span><svg class="ico"><use href="#i-arrow"/></svg></button>
+          </div>
+        </div>
+
+        <div class="stage">
+          <div class="sheet-wrap">
+            <article class="sheet">
+              <header class="sheet-head"><span>Document</span><span id="s-no">SHA-256</span></header>
+              <h2 class="sheet-title" id="s-title">Aucun document</h2>
+              <p class="sheet-sub" id="s-sub">Déposez un fichier pour calculer son empreinte</p>
+              <dl class="sheet-meta">
+                <div><dt>Taille</dt><dd id="s-taille">—</dd></div>
+                <div><dt>Signataire</dt><dd id="s-signataire">—</dd></div>
+                <div><dt>Signé le</dt><dd id="s-date">—</dd></div>
+              </dl>
+              <div class="hash-label">Empreinte SHA-256</div>
+              <div class="hash" id="s-grid"></div>
+              <div class="seal" id="s-seal" hidden><svg viewBox="0 0 120 120"><use href="#seal"/></svg></div>
+              <footer class="sheet-foot" id="s-foot">Non signé</footer>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== Vérifier ============================== -->
+    <section class="view" id="view-verifier" hidden>
+      <header class="page-head">
+        <h1>Vérifier un document</h1>
+        <p>L'empreinte du fichier reçu est recalculée puis comparée à la signature, avec la clé publique de l'expéditeur</p>
+      </header>
+
+      <div class="workspace">
+        <div class="panel">
+          <div class="field">
+            <span class="field-label">Document reçu</span>
+            <div class="drop" id="v-drop">
+              <input type="file" id="v-file" aria-label="Choisir le document à vérifier">
+              <span class="ico-box"><svg class="ico"><use href="#i-file"/></svg></span>
+              <span class="drop-txt">
+                <span class="drop-title" id="v-drop-title">Déposer le document</span>
+                <span class="drop-meta" id="v-drop-meta">Tout format, 48 Mo maximum</span>
+              </span>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Signature</span>
+            <div class="drop" id="v-sig-drop">
+              <input type="file" id="v-sig" accept=".sig,.json,application/json" aria-label="Choisir le fichier de signature">
+              <span class="ico-box"><svg class="ico"><use href="#i-file-check"/></svg></span>
+              <span class="drop-txt">
+                <span class="drop-title" id="v-sig-title">Déposer le fichier .sig</span>
+                <span class="drop-meta" id="v-sig-meta">Créé lors de la signature</span>
+              </span>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Clé publique de l'expéditeur</span>
+            <div class="keyslot" id="v-key"></div>
+            <input type="file" id="v-key-file" accept=".pem,.pub,.key,text/plain" hidden>
+          </div>
+
+          <button class="btn btn-primary" id="v-go" disabled><span class="spin"></span><span class="lbl">Vérifier</span></button>
+          <div class="status" id="v-status" hidden><i class="dot"></i><span class="txt"></span></div>
+        </div>
+
+        <div class="stage">
+          <div class="sheet-wrap">
+            <article class="sheet sheet-tall">
+              <header class="sheet-head"><span>Contrôle d'intégrité</span><span id="v-no">RSA-PSS</span></header>
+              <h2 class="sheet-title" id="v-title">Aucun document</h2>
+              <p class="sheet-sub" id="v-sub">Déposez le document reçu et sa signature</p>
+              <dl class="sheet-meta">
+                <div><dt>Signataire</dt><dd id="v-signataire">—</dd></div>
+                <div><dt>Signé le</dt><dd id="v-date">—</dd></div>
+                <div><dt>Clé</dt><dd id="v-cle">—</dd></div>
+              </dl>
+              <div class="hash-label">Empreinte du fichier reçu</div>
+              <div class="hash" id="v-grid-a"></div>
+              <div class="hash-label">Empreinte signée</div>
+              <div class="hash" id="v-grid-b"></div>
+              <div class="seal" id="v-seal" hidden><svg viewBox="0 0 120 120"><use href="#seal"/></svg></div>
+              <div class="stamp" id="v-stamp" hidden>
+                <svg viewBox="0 0 230 84" aria-hidden="true">
+                  <g filter="url(#ink)">
+                    <rect x="4" y="4" width="222" height="76" rx="10" fill="none" stroke="currentColor" stroke-width="4"/>
+                    <rect x="11" y="11" width="208" height="62" rx="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+                    <text id="v-stamp-txt" x="115" y="54" text-anchor="middle" font-family="Newsreader, Georgia, serif" font-size="34" fill="currentColor">Modifié</text>
+                  </g>
+                </svg>
+              </div>
+              <footer class="sheet-foot" id="v-foot">En attente</footer>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
