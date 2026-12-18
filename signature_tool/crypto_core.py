@@ -19,7 +19,8 @@ import binascii
 import hashlib
 import json
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from cryptography.exceptions import InvalidSignature
@@ -29,6 +30,8 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa, utils
 ALGORITHME = "RSA-PSS-SHA256"
 TAILLE_BLOC = 64 * 1024  # 64 Ko
 EXTENSION_SIGNATURE = ".sig"
+MSG_FICHIER_VIDE = "Le fichier est vide : il n'y a rien à signer."
+_HEX64 = re.compile(r"[0-9a-fA-F]{64}")
 
 
 # ---------------------------------------------------------------------------
@@ -144,6 +147,14 @@ def empreinte_cle_publique(cle_publique: rsa.RSAPublicKey) -> str:
 # ---------------------------------------------------------------------------
 # Signature
 # ---------------------------------------------------------------------------
+def _controler_fichier(chemin: str) -> None:
+    """Contrôles communs avant lecture : existence et type (pas un dossier)."""
+    if os.path.isdir(chemin):
+        raise ValueError(f"« {chemin} » est un dossier, pas un fichier.")
+    if not os.path.exists(chemin):
+        raise FileNotFoundError(2, "Fichier introuvable", chemin)
+
+
 def _signer_empreinte(
     empreinte: bytes,
     nom_fichier: str,
@@ -174,7 +185,12 @@ def signer_donnees(
     cle_privee: rsa.RSAPrivateKey,
     signataire: str = "",
 ) -> dict:
-    """Signe des octets en mémoire et retourne le contenu du fichier .sig."""
+    """Signe des octets en mémoire et retourne le contenu du fichier .sig.
+
+    Lève ValueError si les données sont vides.
+    """
+    if not donnees:
+        raise ValueError(MSG_FICHIER_VIDE)
     return _signer_empreinte(
         sha256_donnees(donnees), nom_fichier, len(donnees), cle_privee, signataire
     )
@@ -188,12 +204,17 @@ def signer_fichier(
 ) -> str:
     """Signe un fichier et écrit la signature dans un fichier .sig (JSON).
 
-    Retourne le chemin du fichier de signature créé.
+    Retourne le chemin du fichier de signature créé. Lève ValueError si le
+    fichier est vide ou si le chemin désigne un dossier.
     """
+    _controler_fichier(chemin_fichier)
+    taille = os.path.getsize(chemin_fichier)
+    if taille == 0:
+        raise ValueError(MSG_FICHIER_VIDE)
     contenu = _signer_empreinte(
         sha256_fichier(chemin_fichier),
         os.path.basename(chemin_fichier),
-        os.path.getsize(chemin_fichier),
+        taille,
         cle_privee,
         signataire,
     )
@@ -214,6 +235,8 @@ class ResultatVerification:
     sha256_actuel: str
     sha256_signe: str
     infos: dict
+    avertissements: list[str] = field(default_factory=list)
+    cle_concorde: bool | None = None  # None : empreinte de clé absente du .sig
 
     @property
     def fichier_modifie(self) -> bool:
@@ -230,33 +253,82 @@ def valider_infos_signature(contenu: object) -> dict:
         raise ValueError(f"Fichier de signature invalide, champs manquants : {manquants}")
     if contenu["algorithme"] != ALGORITHME:
         raise ValueError(f"Algorithme non supporté : {contenu['algorithme']}")
+    if not isinstance(contenu["sha256"], str) or not _HEX64.fullmatch(contenu["sha256"]):
+        raise ValueError(
+            "Fichier de signature corrompu : l'empreinte SHA-256 doit faire "
+            "64 caractères hexadécimaux."
+        )
+    if not isinstance(contenu["signature"], str) or not contenu["signature"]:
+        raise ValueError("Fichier de signature corrompu : la signature est vide.")
+    taille = contenu.get("taille_fichier")
+    if taille is not None and (not isinstance(taille, int) or isinstance(taille, bool) or taille < 0):
+        raise ValueError("Fichier de signature corrompu : taille de fichier invalide.")
     return contenu
 
 
 def lire_signature(chemin_signature: str) -> dict:
+    if os.path.isdir(chemin_signature):
+        raise ValueError(f"« {chemin_signature} » est un dossier, pas un fichier de signature.")
+    if os.path.exists(chemin_signature) and os.path.getsize(chemin_signature) == 0:
+        raise ValueError("Le fichier de signature est vide.")
     with open(chemin_signature, "r", encoding="utf-8") as f:
         try:
             contenu = json.load(f)
-        except json.JSONDecodeError as e:
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
             raise ValueError("Fichier de signature illisible (JSON invalide).") from e
     return valider_infos_signature(contenu)
+
+
+def _avertissements(
+    infos: dict,
+    nom_fichier: str | None,
+    taille_fichier: int | None,
+    cle_concorde: bool | None,
+) -> list[str]:
+    """Incohérences à signaler à l'utilisateur, même si la signature est valide."""
+    avert = []
+    if taille_fichier == 0:
+        avert.append("Le fichier vérifié est vide.")
+    taille_signee = infos.get("taille_fichier")
+    if taille_fichier is not None and taille_signee is not None and taille_signee != taille_fichier:
+        avert.append(
+            f"Taille différente : {taille_signee} octets attendus, {taille_fichier} reçus "
+            "(fichier modifié ou tronqué)."
+        )
+    nom_signe = infos.get("fichier")
+    if nom_fichier and nom_signe and os.path.basename(nom_fichier) != nom_signe:
+        avert.append(f"Cette signature a été faite pour « {nom_signe} », pas pour « {os.path.basename(nom_fichier)} ».")
+    if cle_concorde is False:
+        avert.append("Cette clé publique n'est pas celle qui a servi à signer.")
+    return avert
 
 
 def verifier_empreinte(
     empreinte: bytes,
     infos: dict,
     cle_publique: rsa.RSAPublicKey,
+    nom_fichier: str | None = None,
+    taille_fichier: int | None = None,
 ) -> ResultatVerification:
-    """Vérifie une empreinte SHA-256 contre le contenu d'un fichier .sig."""
+    """Vérifie une empreinte SHA-256 contre le contenu d'un fichier .sig.
+
+    `nom_fichier` et `taille_fichier` (facultatifs) servent à détecter une
+    signature appliquée au mauvais fichier ou un fichier tronqué.
+    """
     infos = valider_infos_signature(infos)
     sha_actuel = empreinte.hex()
-    sha_signe = str(infos["sha256"])
+    sha_signe = infos["sha256"].lower()
+    emp_signee = infos.get("cle_publique_sha256")
+    cle_concorde = None if not emp_signee else emp_signee == empreinte_cle_publique(cle_publique)
+    avert = _avertissements(infos, nom_fichier, taille_fichier, cle_concorde)
+
+    def resultat(valide: bool, msg: str) -> ResultatVerification:
+        return ResultatVerification(valide, msg, sha_actuel, sha_signe, infos, avert, cle_concorde)
 
     try:
         signature = base64.b64decode(infos["signature"], validate=True)
     except (binascii.Error, ValueError, TypeError):
-        return ResultatVerification(False, "Signature mal encodée (base64 invalide).",
-                                    sha_actuel, sha_signe, infos)
+        return resultat(False, "ÉCHEC : fichier de signature corrompu (base64 invalide).")
 
     try:
         cle_publique.verify(
@@ -265,23 +337,24 @@ def verifier_empreinte(
     except InvalidSignature:
         if sha_actuel != sha_signe:
             msg = "ÉCHEC : le fichier a été MODIFIÉ depuis sa signature."
+        elif cle_concorde is False:
+            msg = "ÉCHEC : cette clé publique n'est pas celle du signataire."
         else:
-            msg = "ÉCHEC : signature invalide ou clé publique incorrecte."
-        return ResultatVerification(False, msg, sha_actuel, sha_signe, infos)
+            msg = "ÉCHEC : signature invalide (falsifiée ou corrompue)."
+        return resultat(False, msg)
 
-    return ResultatVerification(
-        True, "SUCCÈS : signature valide, le fichier est intègre et authentique.",
-        sha_actuel, sha_signe, infos,
-    )
+    return resultat(True, "SUCCÈS : signature valide, le fichier est intègre et authentique.")
 
 
 def verifier_donnees(
     donnees: bytes,
     infos: dict,
     cle_publique: rsa.RSAPublicKey,
+    nom_fichier: str | None = None,
 ) -> ResultatVerification:
     """Vérifie des octets en mémoire."""
-    return verifier_empreinte(sha256_donnees(donnees), infos, cle_publique)
+    return verifier_empreinte(sha256_donnees(donnees), infos, cle_publique,
+                              nom_fichier, len(donnees))
 
 
 def verifier_fichier(
@@ -290,7 +363,14 @@ def verifier_fichier(
     chemin_signature: str | None = None,
 ) -> ResultatVerification:
     """Vérifie l'intégrité et l'authenticité d'un fichier."""
+    _controler_fichier(chemin_fichier)
     if chemin_signature is None:
         chemin_signature = chemin_fichier + EXTENSION_SIGNATURE
+    if not os.path.exists(chemin_signature):
+        raise ValueError(
+            f"Aucune signature trouvée pour « {os.path.basename(chemin_fichier)} » "
+            f"(attendu : {chemin_signature})."
+        )
     infos = lire_signature(chemin_signature)
-    return verifier_empreinte(sha256_fichier(chemin_fichier), infos, cle_publique)
+    return verifier_empreinte(sha256_fichier(chemin_fichier), infos, cle_publique,
+                              chemin_fichier, os.path.getsize(chemin_fichier))

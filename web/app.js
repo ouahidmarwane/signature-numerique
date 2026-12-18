@@ -14,9 +14,9 @@ const TAILLE_MAX = 48 * 1024 * 1024;
 const reduit = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const etat = {
-  cle: null,      // { privee, publique, empreinte, taille, exposant, chiffree, mdp, origine }
-  signer: { fichier: null, b64: null, hash: null, signature: null, jeton: 0 },
-  verifier: { fichier: null, b64: null, hash: null, signature: null, cle: null, jeton: 0 },
+  cle: null,      // { privee, publique, empreinte, taille, chiffree, mdp, origine, certificat, cert, pfx, approuve }
+  signer: { fichier: null, b64: null, hash: null, resultat: null, jeton: 0 },
+  verifier: { fichier: null, b64: null, hash: null, sig: null, cle: null, jeton: 0 },
 };
 
 /* ------------------------------------------------------------------ outils */
@@ -73,7 +73,20 @@ function statut(el, type, texte) {
   el.className = `status ${type || ""}`;
   $(".txt", el).textContent = texte || "";
   el.hidden = !texte;
+  if (texte) { el.style.animation = "none"; void el.offsetWidth; el.style.animation = ""; }
 }
+
+/* Rejoue une animation CSS ponctuelle (classe retirée à la fin). */
+function effet(el, cls) {
+  if (!el || reduit) return;
+  el.classList.remove(cls);
+  void el.offsetWidth;
+  el.classList.add(cls);
+  const fin = (e) => { if (e.target === el) { el.classList.remove(cls); el.removeEventListener("animationend", fin); } };
+  el.addEventListener("animationend", fin);
+}
+const feuille = (id) => $(id).closest(".sheet");
+function balayage(id, actif) { feuille(id).classList.toggle("is-scanning", actif && !reduit); }
 function occupe(btn, actif, texte) {
   const lbl = $(".lbl", btn);
   if (actif) {
@@ -97,6 +110,7 @@ function construireGrille(el) {
     for (let i = 0; i < 8; i++) {
       const c = document.createElement("i");
       c.textContent = "·";
+      c.style.setProperty("--i", g * 8 + i);
       grp.append(c);
     }
     el.append(grp);
@@ -105,7 +119,7 @@ function construireGrille(el) {
   el.setAttribute("aria-label", "Empreinte vide");
 }
 const cellules = (el) => $$("i", el);
-function arreter(el) { if (el._raf) cancelAnimationFrame(el._raf); el._raf = null; }
+function arreter(el) { if (el._raf) cancelAnimationFrame(el._raf); el._raf = null; el.classList.remove("is-done"); }
 function nettoyer(el) { cellules(el).forEach((c) => { c.className = ""; c.style.transitionDelay = ""; }); }
 
 function viderGrille(el) {
@@ -132,6 +146,7 @@ function ecrireHash(el, hex, duree = 680) {
       if (p === 1) {
         cs.forEach((c, i) => { c.textContent = hex[i]; });
         el._raf = null;
+        el.classList.add("is-done");
         fin();
         return;
       }
@@ -175,12 +190,15 @@ function comparer(elA, elB, a, b, valide) {
 
 /* ------------------------------------------------------------ objets posés */
 function poser(el) {
-  el.hidden = false;
+  el.toggleAttribute("hidden", false); // marche aussi pour un <svg>
   el.classList.remove("is-in");
   void el.offsetWidth;
   el.classList.add("is-in");
+  const sheet = el.closest(".sheet");
+  if (el.classList.contains("seal")) setTimeout(() => effet(sheet, "is-thump"), 320);
+  if (el.classList.contains("stamp")) setTimeout(() => effet(sheet, "is-shake"), 260);
 }
-function retirer(el) { el.hidden = true; el.classList.remove("is-in"); }
+function retirer(el) { el.toggleAttribute("hidden", true); el.classList.remove("is-in"); }
 function rafraichirFeuille(sheetEl) {
   if (reduit) return;
   const wrap = sheetEl.closest(".sheet-wrap");
@@ -189,10 +207,61 @@ function rafraichirFeuille(sheetEl) {
   wrap.classList.add("is-fresh");
 }
 
+/* ------------------------------------------------- poussière dans la lumière */
+function brancherPoussiere(stage) {
+  if (reduit) return;
+  const cv = document.createElement("canvas");
+  cv.className = "poussiere";
+  cv.setAttribute("aria-hidden", "true");
+  stage.prepend(cv);
+  const ctx = cv.getContext("2d");
+  const N = 46;
+  let w = 0, h = 0, dpr = 1;
+  const grains = Array.from({ length: N }, () => ({
+    x: Math.random(), y: Math.random(), r: 0.5 + Math.random() * 1.4,
+    vx: (Math.random() - 0.5) * 0.00012, vy: -0.00004 - Math.random() * 0.0001,
+    ph: Math.random() * Math.PI * 2,
+  }));
+  const taille = () => {
+    dpr = Math.min(2, devicePixelRatio || 1);
+    w = stage.clientWidth; h = stage.clientHeight;
+    cv.width = w * dpr; cv.height = h * dpr;
+  };
+  new ResizeObserver(taille).observe(stage);
+  let avant = performance.now();
+  const tick = (now) => {
+    const dt = Math.min(64, now - avant);
+    avant = now;
+    if (stage.offsetParent !== null && !document.hidden && w) {
+      const L = stage._lampe || { x: 0.28, y: 0.16 };
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      for (const g of grains) {
+        g.ph += dt * 0.0012;
+        g.x += (g.vx + Math.sin(g.ph) * 0.00003) * dt;
+        g.y += g.vy * dt;
+        if (g.y < -0.02) { g.y = 1.02; g.x = Math.random(); }
+        if (g.x < -0.02) g.x = 1.02; else if (g.x > 1.02) g.x = -0.02;
+        // visible surtout dans le cône de la lampe
+        const d = Math.hypot((g.x - L.x) * w, (g.y - L.y) * h) / Math.max(w, h);
+        const a = Math.max(0, 1 - d / 0.42) * (0.55 + 0.45 * Math.sin(g.ph * 1.7));
+        if (a < 0.02) continue;
+        ctx.beginPath();
+        ctx.arc(g.x * w, g.y * h, g.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255, 228, 180, ${(a * 0.7).toFixed(3)})`;
+        ctx.fill();
+      }
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
 /* ------------------------------------------------- lampe qui suit le pointeur */
 function brancherLampe(stage) {
   let raf = 0;
   const poser = (x, y) => {
+    stage._lampe = { x, y };
     stage.style.setProperty("--lx", `${(x * 100).toFixed(1)}%`);
     stage.style.setProperty("--ly", `${(y * 100).toFixed(1)}%`);
     stage.style.setProperty("--tilt-x", `${(4 + (0.5 - y) * 6).toFixed(2)}deg`);
@@ -208,6 +277,7 @@ function brancherLampe(stage) {
   });
   stage.addEventListener("pointerleave", () => {
     cancelAnimationFrame(raf);
+    stage._lampe = null;
     ["--lx", "--ly", "--tilt-x", "--tilt-y"].forEach((p) => stage.style.removeProperty(p));
   });
 }
@@ -234,6 +304,23 @@ function marquerEtape(vue, fait) {
 }
 
 /* ------------------------------------------------------------------ clé active */
+function b64EnOctets(b64) {
+  const bin = atob(b64);
+  const o = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) o[i] = bin.charCodeAt(i);
+  return o;
+}
+function nomFichierSur(nom) { return (nom || "certificat").replace(/[\\/:*?"<>|]+/g, "_").trim() || "certificat"; }
+
+const EXT_AUTHENTICODE = ["exe", "dll", "sys", "ocx", "scr", "cpl", "efi", "msi", "msp", "mst", "cab", "cat",
+  "appx", "msix", "ps1", "psm1", "psd1", "ps1xml", "vbs", "wsf", "js"];
+function modeSignature(nom) {
+  const ext = (nom.split(".").pop() || "").toLowerCase();
+  if (ext === "pdf") return { type: "pdf", court: "PAdES", libelle: "signature intégrée au PDF" };
+  if (EXT_AUTHENTICODE.includes(ext)) return { type: "authenticode", court: "Authenticode", libelle: "signature intégrée Windows" };
+  return { type: "cms", court: "CMS .p7s", libelle: "signature détachée .p7s" };
+}
+
 function rendreKeyslot(el, { titre, fp, action, actionLabel, vide }) {
   el.classList.toggle("is-set", !vide);
   el.innerHTML = `
@@ -258,29 +345,47 @@ function cleVerification() {
 
 function majCle() {
   const c = etat.cle;
+  if (c && c.empreinte !== majCle.derniere) effet($(".side-card"), "is-lit");
+  majCle.derniere = c?.empreinte;
   $("#side-empty").hidden = !!c;
   $("#side-filled").hidden = !c;
   if (c) {
-    const h = c.empreinte;
-    $("#side-fp").textContent = `${h.slice(0, 4)} ${h.slice(4, 8)} ${h.slice(8, 12)} … ${h.slice(-4)}`;
-    $("#side-meta").textContent = `RSA ${c.taille} · ${c.privee ? (c.chiffree ? "privée, chiffrée" : "privée") : "publique seule"}`;
+    $("#side-fp").textContent = c.cert ? c.cert.titulaire : court(c.empreinte);
+    $("#side-fp").classList.toggle("is-name", !!c.cert);
+    $("#side-meta").textContent = `RSA ${c.taille} · ${c.privee ? (c.cert ? (c.approuve ? "approuvé sur ce PC" : "non approuvé") : "privée") : "publique seule"}`;
   }
   marquerEtape("cles", !!c);
 
-  // Signer : il faut une clé privée
   if (c && c.privee) {
     rendreKeyslot($("#s-key"), {
-      titre: `RSA ${c.taille} · clé active`, fp: court(c.empreinte),
+      titre: c.cert ? `${c.cert.titulaire} · RSA ${c.taille}` : `RSA ${c.taille} · clé active`,
+      fp: c.cert ? (c.approuve ? "Certificat approuvé sur ce PC" : "Certificat non approuvé sur ce PC") : court(c.empreinte),
       actionLabel: "Changer", action: () => aller("cles"),
     });
   } else {
     rendreKeyslot($("#s-key"), {
-      vide: true, titre: c ? "La clé active est publique" : "Aucune clé privée",
+      vide: true, titre: c ? "La clé active est publique" : "Aucun certificat",
       actionLabel: "Créer ou importer", action: () => aller("cles"),
     });
   }
+  majConfiance();
   majKeyslotVerif();
   majBoutons();
+}
+
+function majConfiance() {
+  const c = etat.cle;
+  const champ = $("#k-trust-field");
+  champ.hidden = !(c && c.certificat && c.cert?.auto_signe);
+  if (champ.hidden) return;
+  $("#k-trust").classList.toggle("is-set", !!c.approuve);
+  $("#k-trust-title").textContent = c.approuve ? "Approuvé sur ce PC" : "Non approuvé sur ce PC";
+  $("#k-trust-sub").textContent = c.approuve
+    ? "Vos signatures apparaissent valides dans Windows"
+    : "Vos signatures apparaîtront « non approuvées »";
+  const b = $("#k-trust-btn");
+  b.textContent = c.approuve ? "Retirer" : "Faire confiance";
+  b.className = c.approuve ? "btn-link" : "btn btn-secondary btn-sm";
 }
 
 function majKeyslotVerif() {
@@ -299,19 +404,45 @@ function majKeyslotVerif() {
 function majBoutons() {
   const s = etat.signer, v = etat.verifier;
   if (!$("#s-go").classList.contains("is-busy")) $("#s-go").disabled = !(s.b64 && etat.cle && etat.cle.privee);
-  if (!$("#v-go").classList.contains("is-busy")) $("#v-go").disabled = !(v.b64 && v.signature && cleVerification());
+  if (!$("#v-go").classList.contains("is-busy")) $("#v-go").disabled = v.b64 === null;
 }
 
 /* ------------------------------------------------------------------ vue Clés */
 function remplirFeuilleCle() {
   const c = etat.cle;
-  $("#k-title").textContent = "Clé publique RSA";
-  $("#k-sub").textContent = c.origine === "Importée" ? "Importée depuis un fichier .pem" : `Générée le ${formatDate(new Date().toISOString())}`;
+  $("#k-title").textContent = c.cert ? c.cert.titulaire : "Clé publique RSA";
+  $("#k-sub").textContent = c.origine === "Importée"
+    ? (c.certificatCree ? "Clé importée, certificat auto-signé créé" : "Importé depuis un fichier")
+    : `Certificat auto-signé créé le ${formatDate(new Date().toISOString())}`;
   $("#k-taille").textContent = `${c.taille} bits`;
-  $("#k-exp").textContent = String(c.exposant);
+  $("#k-exp").textContent = c.cert
+    ? new Date(c.cert.fin).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" })
+    : "—";
   $("#k-prot").textContent = c.privee ? (c.chiffree ? "Chiffrée" : "Non chiffrée") : "Absente";
-  $("#k-foot").textContent = premiereLignePem(c.publique);
-  return ecrireHash($("#k-grid"), c.empreinte);
+  $("#k-hash-label").textContent = c.cert ? "Empreinte SHA-256 du certificat" : "Empreinte SHA-256 de la clé publique";
+  $("#k-foot").textContent = c.cert
+    ? `Émis par ${c.cert.emetteur} · empreinte Windows ${c.cert.empreinte_sha1.slice(0, 20)}…`
+    : premiereLignePem(c.publique);
+  return ecrireHash($("#k-grid"), c.cert ? c.cert.empreinte_sha256 : c.empreinte);
+}
+
+function cleDepuisReponse(r, mdp, origine) {
+  return {
+    privee: r.type === "publique" ? null : r.cle_privee, publique: r.cle_publique,
+    empreinte: r.empreinte, taille: r.taille, exposant: r.exposant, chiffree: r.chiffree, mdp, origine,
+    certificat: r.certificat || null, cert: r.cert || null, pfx: r.pfx || null,
+    approuve: !!r.approuve, certificatCree: !!r.certificat_cree,
+  };
+}
+
+function afficherFichiersCle() {
+  const c = etat.cle;
+  const base = nomFichierSur(c?.cert?.titulaire);
+  $("#k-files").hidden = !(c && c.pfx);
+  if (!c || !c.pfx) return;
+  $("#k-pfx-name").textContent = `${base}.pfx`;
+  $("#k-cer-name").textContent = `${base}.cer`;
+  $("#k-priv-meta").textContent = c.chiffree ? "Clé privée + certificat, protégé par mot de passe" : "Clé privée + certificat, sans mot de passe";
 }
 
 function brancherCles() {
@@ -324,6 +455,12 @@ function brancherCles() {
 
   $("#k-gen").addEventListener("click", async () => {
     const btn = $("#k-gen");
+    const nom = $("#k-nom").value.trim();
+    if (!nom) {
+      statut($("#k-status"), "err", "Indiquez le nom du titulaire, il apparaîtra comme signataire");
+      $("#k-nom").focus();
+      return;
+    }
     const taille = Number($('#k-seg [aria-pressed="true"]').dataset.v);
     const mdp = $("#k-mdp").value;
     statut($("#k-status"));
@@ -331,29 +468,55 @@ function brancherCles() {
     $("#k-title").textContent = "Génération en cours";
     $("#k-sub").textContent = "Recherche de deux grands nombres premiers p et q";
     brouiller($("#k-grid"));
+    balayage("#k-grid", true);
     try {
-      const r = await api("keygen", { taille, mdp });
-      etat.cle = {
-        privee: r.cle_privee, publique: r.cle_publique, empreinte: r.empreinte,
-        taille: r.taille, exposant: r.exposant, chiffree: r.chiffree, mdp, origine: "Générée",
-      };
-      $("#k-priv-meta").textContent = r.chiffree ? "Chiffrée" : "Non chiffrée";
-      $("#k-files").hidden = false;
+      const r = await api("keygen", { taille, mdp, nom });
+      etat.cle = cleDepuisReponse(r, mdp, "Générée");
+      afficherFichiersCle();
       majCle();
       rafraichirFeuille($("#k-grid"));
       await remplirFeuilleCle();
-      statut($("#k-status"), "ok", "Paire générée, téléchargez-la pour la conserver");
+      statut($("#k-status"), "ok", "Certificat créé : téléchargez le .pfx pour le conserver");
     } catch (e) {
       if (etat.cle) remplirFeuilleCle();
-      else { viderGrille($("#k-grid")); $("#k-title").textContent = "Aucune clé"; $("#k-sub").textContent = "Générez une paire ou importez un fichier .pem"; }
+      else { viderGrille($("#k-grid")); $("#k-title").textContent = "Aucune clé"; $("#k-sub").textContent = "Générez une clé ou importez un certificat"; }
       statut($("#k-status"), "err", e.message);
     } finally {
+      balayage("#k-grid", false);
       occupe(btn, false);
     }
   });
 
-  $("#dl-priv").addEventListener("click", () => etat.cle?.privee && telecharger("cle_privee.pem", etat.cle.privee, "application/x-pem-file"));
-  $("#dl-pub").addEventListener("click", () => etat.cle && telecharger("cle_publique.pem", etat.cle.publique, "application/x-pem-file"));
+  $("#dl-priv").addEventListener("click", () => {
+    const c = etat.cle;
+    if (c?.pfx) telecharger(`${nomFichierSur(c.cert?.titulaire)}.pfx`, b64EnOctets(c.pfx), "application/x-pkcs12");
+  });
+  $("#dl-pub").addEventListener("click", () => {
+    const c = etat.cle;
+    if (c?.certificat) telecharger(`${nomFichierSur(c.cert?.titulaire)}.cer`, c.certificat, "application/x-x509-ca-cert");
+  });
+
+  $("#k-trust-btn").addEventListener("click", async () => {
+    const c = etat.cle, b = $("#k-trust-btn");
+    if (!c?.certificat) return;
+    const ajouter = !c.approuve;
+    b.disabled = true;
+    statut($("#k-status"), "warn", ajouter
+      ? "Confirmez l'ajout dans la fenêtre de Windows (elle peut s'ouvrir derrière le navigateur)"
+      : "Retrait du certificat…");
+    try {
+      const r = await api("trust", { certificat: c.certificat, action: ajouter ? "ajouter" : "retirer" });
+      c.approuve = r.approuve;
+      majCle();
+      statut($("#k-status"), "ok", c.approuve
+        ? "Certificat approuvé : vos signatures apparaissent valides sur ce PC"
+        : "Certificat retiré des certificats de confiance");
+    } catch (e) {
+      statut($("#k-status"), "err", e.message);
+    } finally {
+      b.disabled = false;
+    }
+  });
 
   $("#k-import-btn").addEventListener("click", () => $("#k-import").click());
   $("#k-import").addEventListener("change", async (e) => {
@@ -363,17 +526,17 @@ function brancherCles() {
     statut($("#k-status"));
     try {
       const mdp = $("#k-mdp").value;
-      const r = await api("inspect-key", { pem: await f.text(), mdp });
-      etat.cle = {
-        privee: r.type === "privee" ? r.cle_privee : null, publique: r.cle_publique,
-        empreinte: r.empreinte, taille: r.taille, exposant: r.exposant,
-        chiffree: r.chiffree, mdp, origine: "Importée",
-      };
-      $("#k-files").hidden = true;
+      const r = await api("inspect-key", { fichier: await lireBase64(f), nom: f.name, mdp, titulaire: $("#k-nom").value.trim() });
+      etat.cle = cleDepuisReponse(r, mdp, "Importée");
+      afficherFichiersCle();
       majCle();
       rafraichirFeuille($("#k-grid"));
       await remplirFeuilleCle();
-      statut($("#k-status"), "ok", r.type === "privee" ? `Clé privée importée depuis ${f.name}` : `Clé publique importée, elle ne permet que de vérifier`);
+      statut($("#k-status"), "ok", r.type === "publique"
+        ? "Clé publique importée, elle ne permet que de vérifier"
+        : r.certificat_cree
+          ? `Clé importée ; certificat auto-signé créé au nom de ${r.cert.titulaire}`
+          : `Certificat de ${r.cert.titulaire} importé depuis ${f.name}`);
     } catch (err) {
       statut($("#k-status"), "err", err.message);
     }
@@ -388,6 +551,7 @@ function brancherDepot(zone, input, surFichier) {
 }
 function afficherDepot(zone, titreEl, metaEl, titre, meta) {
   zone.classList.add("has-file");
+  effet(zone, "is-accepted");
   titreEl.textContent = titre;
   metaEl.textContent = meta;
 }
@@ -396,19 +560,23 @@ function afficherDepot(zone, titreEl, metaEl, titre, meta) {
 async function chargerDocSigner(f) {
   const s = etat.signer;
   if (f.size > TAILLE_MAX) { statut($("#s-status"), "err", "Fichier trop volumineux, 48 Mo maximum"); return; }
+  if (f.size === 0) { statut($("#s-status"), "err", `« ${f.name} » est vide : il n'y a rien à signer`); return; }
   const jeton = ++s.jeton;
-  Object.assign(s, { fichier: f, b64: null, hash: null, signature: null });
+  const mode = modeSignature(f.name);
+  Object.assign(s, { fichier: f, b64: null, hash: null, resultat: null });
   statut($("#s-status"));
   $("#s-files").hidden = true;
   marquerEtape("signer", false);
-  afficherDepot($("#s-drop"), $("#s-drop-title"), $("#s-drop-meta"), f.name, formatTaille(f.size));
+  afficherDepot($("#s-drop"), $("#s-drop-title"), $("#s-drop-meta"), f.name, `${formatTaille(f.size)} · ${mode.libelle}`);
+  $("#s-no").textContent = mode.court;
   $("#s-title").textContent = f.name;
-  $("#s-sub").textContent = "Empreinte calculée, prêt à être signé";
+  $("#s-sub").textContent = `Prêt à signer : ${mode.libelle}`;
   $("#s-taille").textContent = formatTaille(f.size);
   $("#s-signataire").textContent = "—";
   $("#s-date").textContent = "—";
   $("#s-foot").textContent = "Non signé";
   retirer($("#s-seal"));
+  retirer($("#s-paraphe"));
   rafraichirFeuille($("#s-grid"));
   majBoutons();
   try {
@@ -427,73 +595,110 @@ function brancherSigner() {
   brancherDepot($("#s-drop"), $("#s-file"), chargerDocSigner);
 
   $("#s-go").addEventListener("click", async () => {
-    const s = etat.signer, btn = $("#s-go");
-    if (!s.b64 || !etat.cle?.privee) return;
+    const s = etat.signer, btn = $("#s-go"), c = etat.cle;
+    if (!s.b64 || !c?.privee) return;
     const jeton = s.jeton;
     statut($("#s-status"));
     occupe(btn, true, "Signature…");
+    balayage("#s-grid", true);
     try {
-      const nom = $("#s-nom").value.trim();
-      const { signature } = await api("sign", {
-        fichier: s.b64, nom: s.fichier.name, cle_privee: etat.cle.privee, mdp: etat.cle.mdp || "", signataire: nom,
+      const r = await api("sign", {
+        fichier: s.b64, nom: s.fichier.name, cle_privee: c.privee, mdp: c.mdp || "",
+        certificat: c.certificat || "", motif: $("#s-nom").value.trim(),
       });
       if (jeton !== s.jeton) return;
-      s.signature = signature;
-      $("#s-signataire").textContent = signature.signataire || "Anonyme";
-      $("#s-date").textContent = formatDate(signature.date);
-      $("#s-sub").textContent = `Signé avec une clé RSA ${signature.taille_cle} bits`;
-      $("#s-foot").textContent = `RSA-PSS · ${signature.signature.slice(0, 48)}…`;
-      $("#s-sig-name").textContent = `${s.fichier.name}.sig`;
+      s.resultat = r;
+      $("#s-signataire").textContent = r.signataire;
+      $("#s-date").textContent = formatDate(new Date().toISOString());
+      $("#s-sub").textContent = `Clé RSA ${r.taille_cle} bits · certificat ${r.approuve ? "approuvé" : "non approuvé"} sur ce PC`;
+      $("#s-foot").textContent = r.format;
+      $("#s-sig-name").textContent = r.nom;
+      $("#s-sig-meta").textContent = r.type === "cms"
+        ? "Signature à envoyer avec le fichier d'origine"
+        : "Fichier signé, à envoyer tel quel";
       $("#s-files").hidden = false;
-      poser($("#s-seal"));
+      balayage("#s-grid", false);
+      poser($("#s-paraphe"));
+      setTimeout(() => { if (jeton === s.jeton) poser($("#s-seal")); }, reduit ? 0 : 1100);
       marquerEtape("signer", true);
-      statut($("#s-status"), "ok", "Document signé, envoyez-le avec son fichier .sig et votre clé publique");
+      statut($("#s-status"), r.approuve ? "ok" : "warn", r.type === "cms"
+        ? `Signé : envoyez ${s.fichier.name} avec ${r.nom}`
+        : `Signé : ${r.nom} contient sa signature${r.type === "authenticode" ? ", visible dans Propriétés › Signatures numériques" : ""}`
+          + (r.approuve ? "" : ". Le certificat n'est pas encore approuvé sur ce PC (étape Clés)"));
     } catch (e) {
       statut($("#s-status"), "err", e.message);
     } finally {
+      balayage("#s-grid", false);
       occupe(btn, false);
       majBoutons();
     }
   });
 
   $("#s-dl").addEventListener("click", () => {
-    const s = etat.signer;
-    if (s.signature) telecharger(`${s.fichier.name}.sig`, JSON.stringify(s.signature, null, 2), "application/json");
+    const r = etat.signer.resultat;
+    if (r) telecharger(r.nom, b64EnOctets(r.contenu));
   });
 
   $("#s-to-verify").addEventListener("click", () => {
-    const s = etat.signer;
-    if (!s.signature) return;
+    const s = etat.signer, r = s.resultat;
+    if (!r) return;
     etat.verifier.cle = null;
-    chargerDocVerifier(s.fichier, { hash: s.hash, b64: s.b64 });
-    appliquerSignature(s.signature, `${s.fichier.name}.sig`);
+    if (r.type === "cms") {
+      chargerDocVerifier(s.fichier, { hash: s.hash, b64: s.b64 }, { nom: r.nom, b64: r.contenu });
+    } else {
+      chargerDocVerifier(new File([b64EnOctets(r.contenu)], r.nom), null, null);
+    }
     majKeyslotVerif();
     aller("verifier");
   });
 }
 
 /* ------------------------------------------------------------------ vue Vérifier */
+const LIBELLES = {
+  valide: "Approuvé", non_approuve: "Non approuvé", modifie: "Fichier modifié", autre_fichier: "Autre document",
+  revoque: "Révoqué",
+  invalide: "Invalide", cle_requise: "Clé requise", a_completer: "Document manquant",
+};
+
 function reinitialiserResultat() {
   retirer($("#v-seal"));
   retirer($("#v-stamp"));
   nettoyer($("#v-grid-a"));
   nettoyer($("#v-grid-b"));
   statut($("#v-status"));
+  $("#v-signataire").textContent = "—";
+  $("#v-date").textContent = "—";
   $("#v-cle").textContent = "—";
   $("#v-cle").className = "";
   $("#v-foot").textContent = "En attente";
+  $("#v-list").hidden = true;
+  $("#v-list").textContent = "";
   marquerEtape("verifier", false);
 }
 
-async function chargerDocVerifier(f, deja) {
+function viderSignatureVerif() {
+  const v = etat.verifier;
+  v.sig = null;
+  const zone = $("#v-sig-drop");
+  zone.classList.remove("has-file");
+  $("#v-sig-title").textContent = "Déposer le .p7s ou le .sig";
+  $("#v-sig-meta").textContent = "Inutile pour un PDF ou un .exe signé";
+  $("#v-key-field").hidden = true;
+  $("#v-label-b").hidden = true;
+  $("#v-grid-b").hidden = true;
+}
+
+async function chargerDocVerifier(f, deja, sig) {
   const v = etat.verifier;
   if (f.size > TAILLE_MAX) { statut($("#v-status"), "err", "Fichier trop volumineux, 48 Mo maximum"); return; }
-  const jeton = ++v.jeton;
+  let jeton = ++v.jeton;
   Object.assign(v, { fichier: f, b64: null, hash: null });
+  if (sig !== undefined) viderSignatureVerif();
   reinitialiserResultat();
   afficherDepot($("#v-drop"), $("#v-drop-title"), $("#v-drop-meta"), f.name, formatTaille(f.size));
   $("#v-title").textContent = f.name;
-  $("#v-sub").textContent = v.signature ? "Prêt à vérifier" : "Ajoutez maintenant le fichier .sig";
+  $("#v-sub").textContent = "Lecture du fichier…";
+  $("#v-no").textContent = modeSignature(f.name).type === "cms" ? "Fichier" : modeSignature(f.name).court;
   rafraichirFeuille($("#v-grid-a"));
   majBoutons();
   try {
@@ -502,36 +707,196 @@ async function chargerDocVerifier(f, deja) {
     v.hash = hash;
     v.b64 = b64;
     majBoutons();
+    if (sig) { appliquerSignature(sig.nom, sig.b64, null, false); jeton = v.jeton; }
     await ecrireHash($("#v-grid-a"), hash);
+    if (jeton === v.jeton) analyser();
   } catch (e) {
     if (jeton === v.jeton) statut($("#v-status"), "err", `Lecture impossible : ${e.message}`);
   }
 }
 
-function appliquerSignature(sig, nomFichier) {
+function appliquerSignature(nom, b64, texte, relancer = true) {
   const v = etat.verifier;
-  v.signature = sig;
-  reinitialiserResultat();
-  afficherDepot($("#v-sig-drop"), $("#v-sig-title"), $("#v-sig-meta"), nomFichier, `${sig.algorithme} · ${sig.taille_cle || "?"} bits`);
-  $("#v-signataire").textContent = sig.signataire || "Anonyme";
-  $("#v-date").textContent = sig.date ? formatDate(sig.date) : "—";
-  if (!v.fichier) {
-    $("#v-title").textContent = sig.fichier || "Document";
-    $("#v-sub").textContent = "Ajoutez maintenant le document reçu";
-  } else {
-    $("#v-sub").textContent = "Prêt à vérifier";
+  const legacy = texte !== null && texte !== undefined;
+  v.sig = { nom, b64, texte, legacy };
+  v.jeton++;
+  afficherDepot($("#v-sig-drop"), $("#v-sig-title"), $("#v-sig-meta"), nom,
+    legacy ? "RSA-PSS · sans certificat" : "CMS / PKCS#7 · avec certificat");
+  $("#v-key-field").hidden = !legacy;
+  $("#v-label-b").hidden = !legacy;
+  $("#v-grid-b").hidden = !legacy;
+  if (legacy) {
+    try {
+      ecrireHash($("#v-grid-b"), String(JSON.parse(texte).sha256).toLowerCase().padEnd(64, "·").slice(0, 64));
+    } catch { /* le serveur signalera le problème */ }
   }
-  ecrireHash($("#v-grid-b"), String(sig.sha256).toLowerCase().padEnd(64, "·").slice(0, 64));
+  if (!v.fichier) {
+    $("#v-title").textContent = nom;
+    $("#v-sub").textContent = "Ajoutez maintenant le document d'origine";
+  }
   majBoutons();
+  if (relancer && v.b64 !== null) analyser();
+}
+
+/* Statut le plus grave d'un rapport. */
+function verdictGlobal(sigs) {
+  const ordre = ["modifie", "autre_fichier", "revoque", "invalide", "cle_requise", "a_completer", "non_approuve", "valide"];
+  for (const st of ordre) if (sigs.some((x) => x.statut === st)) return st;
+  return "aucune";
+}
+
+const REVOCATION = {
+  bon: ["Valide", "pos"], revoque: ["Révoqué", "neg"], inconnu: ["Inconnu", "warn"], sans_objet: ["Sans objet", ""],
+};
+function texteRevocation(rv) {
+  if (!rv) return null;
+  if (rv.etat === "bon") return `Non révoqué · vérifié par ${rv.source}`;
+  if (rv.etat === "revoque") return rv.detail;
+  return rv.detail;
+}
+
+function rendreListe(sigs, remarques) {
+  const liste = $("#v-list");
+  liste.textContent = "";
+  for (const sg of sigs.slice(0, 4)) {
+    const row = document.createElement("div");
+    row.className = `sig-row st-${sg.statut}`;
+    row.innerHTML = '<i class="pt"></i><div class="sr-body"><div class="sr-head"><b></b><span class="sr-etat"></span></div><div class="sr-meta"></div><div class="sr-msg"></div><div class="sr-chaine" hidden></div><div class="sr-rev" hidden><span class="rv-etat"></span><span class="rv-txt"></span></div></div>';
+    $("b", row).textContent = sg.certificat?.titulaire || "Signataire inconnu";
+    $(".sr-etat", row).textContent = LIBELLES[sg.statut] || sg.statut;
+    const meta = [sg.format, sg.certificat?.emetteur && sg.certificat.emetteur !== sg.certificat.titulaire ? `émis par ${sg.certificat.emetteur}` : sg.certificat?.auto_signe ? "auto-signé" : "", sg.date ? formatDate(sg.date) : ""];
+    $(".sr-meta", row).textContent = meta.filter(Boolean).join(" · ");
+    $(".sr-msg", row).textContent = sg.avertissement ? `${sg.message} ${sg.avertissement}` : sg.message;
+    if (sg.chaine?.length) {
+      const ch = $(".sr-chaine", row);
+      ch.hidden = false;
+      ch.textContent = sg.chaine.map((e) => e.titulaire + (e.expire ? " (expiré)" : "")).join("  →  ")
+        + (sg.chaine.at(-1).racine_approuvee ? "  ✓ racine approuvée" : sg.chaine.length > 1 ? "  · racine non approuvée" : "")
+        + (sg.horodatage && sg.chaine.some((e) => e.expire)
+          ? "  · signature horodatée : un certificat expiré après la signature ne l'invalide pas" : "");
+    }
+    if (sg.revocation) {
+      const rv = $(".sr-rev", row), [lib, ton] = REVOCATION[sg.revocation.etat] || ["?", ""];
+      rv.hidden = false;
+      rv.className = `sr-rev rv-${sg.revocation.etat}`;
+      $(".rv-etat", rv).textContent = `Révocation : ${lib}`;
+      $(".rv-txt", rv).textContent = texteRevocation(sg.revocation);
+    }
+    liste.append(row);
+  }
+  for (const rq of remarques) {
+    const p = document.createElement("div");
+    p.className = "sig-note";
+    p.textContent = rq;
+    liste.append(p);
+  }
+  liste.hidden = !liste.childElementCount;
+}
+
+async function analyser() {
+  const v = etat.verifier, btn = $("#v-go");
+  if (!v.fichier || v.b64 === null) return;
+  const jeton = v.jeton;
+  reinitialiserResultat();
+  occupe(btn, true, "Vérification…");
+  balayage("#v-grid-a", true);
+  try {
+    const r = await api("analyze", {
+      fichier: v.b64, nom: v.fichier.name,
+      signature_fichier: v.sig ? v.sig.b64 : undefined, nom_signature: v.sig?.nom,
+    });
+    // Ancien format .sig : la preuve d'identité vient de la clé publique.
+    const k = cleVerification();
+    const ancien = r.signatures.find((x) => x.statut === "cle_requise");
+    if (ancien && v.sig?.legacy && k) {
+      const rv = await api("verify", { fichier: v.b64, nom: v.fichier.name, signature: v.sig.texte, cle_publique: k.publique });
+      ancien.statut = rv.valide ? "valide" : rv.fichier_modifie ? "modifie" : "invalide";
+      ancien.message = rv.valide ? "Signature valide pour cette clé publique." : rv.message.replace(/^ÉCHEC : /, "");
+    }
+    if (jeton !== v.jeton) return;
+    rendreRapport(r);
+  } catch (e) {
+    if (jeton === v.jeton) statut($("#v-status"), "err", e.message);
+  } finally {
+    balayage("#v-grid-a", false);
+    occupe(btn, false);
+    majBoutons();
+  }
+}
+
+function rendreRapport(r) {
+  const sigs = r.signatures;
+  const principal = sigs[0];
+  const verdict = verdictGlobal(sigs);
+  const stage = $("#v-grid-a").closest(".stage");
+
+  $("#v-sub").textContent = sigs.length
+    ? `${sigs.length} signature${sigs.length > 1 ? "s" : ""} · ${principal.format}`
+    : (r.remarques[0] || "Aucune signature");
+  if (principal) {
+    $("#v-signataire").textContent = principal.certificat?.titulaire || "—";
+    $("#v-date").textContent = principal.date ? formatDate(principal.date) : "—";
+    const dd = $("#v-cle");
+    const [lib, ton] = REVOCATION[principal.revocation?.etat] || ["—", ""];
+    dd.textContent = lib;
+    dd.className = ton;
+  }
+  rendreListe(sigs, sigs.length ? r.remarques : r.remarques.slice(1));
+
+  // Ancien .sig : comparaison caractère par caractère des empreintes
+  if (principal?.sha256_signe && !$("#v-grid-b").hidden) {
+    comparer($("#v-grid-a"), $("#v-grid-b"), r.sha256, principal.sha256_signe, principal.statut === "valide");
+  } else if (verdict === "valide") {
+    cellules($("#v-grid-a")).forEach((c, i) => { c.style.transitionDelay = `${Math.min(i * 8, 500)}ms`; c.className = "ok"; });
+  }
+
+  const tampon = (texte, ton) => {
+    $("#v-stamp-txt").textContent = texte;
+    $("#v-stamp-txt").setAttribute("font-size", texte.length > 12 ? 28 : 34);
+    $("#v-stamp").className = `stamp ${ton ? `is-${ton}` : ""}`;
+    poser($("#v-stamp"));
+  };
+  $("#v-foot").textContent = `SHA-256 du fichier · ${r.sha256.slice(0, 24)}…`;
+
+  if (verdict === "valide") {
+    poser($("#v-seal"));
+    effet(stage, "is-flash-ok");
+    marquerEtape("verifier", true);
+    const inconnue = sigs.find((x) => x.revocation?.etat === "inconnu");
+    if (inconnue) statut($("#v-status"), "warn", `Signature valide et approuvée, mais révocation inconnue : ${inconnue.revocation.detail}`);
+    else statut($("#v-status"), "ok", sigs.length > 1 ? "Toutes les signatures sont valides, approuvées et non révoquées" : principal.message
+      + (principal.revocation?.etat === "bon" ? ` Certificat non révoqué (${principal.revocation.source}).` : ""));
+  } else if (["modifie", "autre_fichier", "revoque", "invalide"].includes(verdict)) {
+    const fautive = sigs.find((x) => x.statut === verdict);
+    tampon({ modifie: "Modifié", autre_fichier: "Autre document", revoque: "Révoqué", invalide: "Invalide" }[verdict]);
+    effet(stage, "is-flash-err");
+    statut($("#v-status"), "err", fautive.message);
+  } else if (verdict === "non_approuve") {
+    tampon("Non approuvé", "ambre");
+    statut($("#v-status"), "warn", principal.message);
+  } else if (verdict === "cle_requise" || verdict === "a_completer") {
+    const s = sigs.find((x) => x.statut === verdict);
+    statut($("#v-status"), "warn", s.message);
+  } else {
+    tampon("Non signé", "gris");
+    statut($("#v-status"), "warn", r.remarques[0] || "Aucune signature trouvée");
+  }
 }
 
 function brancherVerifier() {
   brancherDepot($("#v-drop"), $("#v-file"), (f) => chargerDocVerifier(f));
   brancherDepot($("#v-sig-drop"), $("#v-sig"), async (f) => {
     try {
-      const sig = JSON.parse(await f.text());
+      if (f.size === 0) throw new Error("fichier vide");
+      const b64 = await lireBase64(f);
+      const debut = new Uint8Array(await f.slice(0, 1).arrayBuffer())[0];
+      if (debut === 0x30) { appliquerSignature(f.name, b64, null); return; }  // CMS (DER)
+      const texte = await f.text();
+      let sig;
+      try { sig = JSON.parse(texte); } catch { throw new Error("ni .p7s ni .sig valide"); }
       if (!sig || typeof sig !== "object" || !sig.sha256 || !sig.signature) throw new Error("champs manquants");
-      appliquerSignature(sig, f.name);
+      if (!/^[0-9a-f]{64}$/i.test(String(sig.sha256))) throw new Error("empreinte SHA-256 corrompue");
+      appliquerSignature(f.name, b64, texte);
     } catch (e) {
       statut($("#v-status"), "err", `Fichier de signature illisible (${e.message})`);
     }
@@ -542,59 +907,24 @@ function brancherVerifier() {
     e.target.value = "";
     if (!f) return;
     try {
-      const r = await api("inspect-key", { pem: await f.text() });
+      const r = await api("inspect-key", { fichier: await lireBase64(f), nom: f.name });
       etat.verifier.cle = { publique: r.cle_publique, empreinte: r.empreinte, taille: r.taille, source: f.name };
-      reinitialiserResultat();
       majKeyslotVerif();
-      majBoutons();
+      analyser();
     } catch (err) {
-      statut($("#v-status"), "err", err.message.includes("protégée")
-        ? "Cette clé privée est chiffrée, chargez plutôt la clé publique"
+      statut($("#v-status"), "err", err.message.includes("protégé")
+        ? "Ce fichier est protégé : chargez plutôt la clé publique ou le certificat .cer"
         : err.message);
     }
   });
 
-  $("#v-go").addEventListener("click", async () => {
-    const v = etat.verifier, k = cleVerification(), btn = $("#v-go");
-    if (!v.b64 || !v.signature || !k) return;
-    reinitialiserResultat();
-    occupe(btn, true, "Vérification…");
-    try {
-      const r = await api("verify", { fichier: v.b64, signature: v.signature, cle_publique: k.publique });
-      comparer($("#v-grid-a"), $("#v-grid-b"), r.sha256_actuel, r.sha256_signe, r.valide);
-      const dd = $("#v-cle");
-      dd.textContent = r.cle_concorde ? "Concorde" : "Différente";
-      dd.className = r.cle_concorde ? "pos" : "neg";
-      if (r.valide) {
-        $("#v-foot").textContent = `Intègre et authentique · vérifié le ${formatDate(new Date().toISOString())}`;
-        poser($("#v-seal"));
-        marquerEtape("verifier", true);
-        statut($("#v-status"), "ok", "Signature valide, le fichier est intègre et authentique");
-      } else {
-        const modifie = r.fichier_modifie;
-        $("#v-stamp-txt").textContent = modifie ? "Modifié" : "Invalide";
-        const nbDiff = [...r.sha256_actuel].filter((c, i) => c !== r.sha256_signe[i]).length;
-        $("#v-foot").textContent = modifie
-          ? `${nbDiff} caractères sur 64 diffèrent dans l'empreinte`
-          : "Empreintes identiques, mais la signature ne correspond pas à cette clé";
-        poser($("#v-stamp"));
-        statut($("#v-status"), "err", modifie
-          ? "Le fichier a été modifié depuis sa signature"
-          : "Signature invalide ou clé publique incorrecte");
-      }
-    } catch (e) {
-      statut($("#v-status"), "err", e.message);
-    } finally {
-      occupe(btn, false);
-      majBoutons();
-    }
-  });
+  $("#v-go").addEventListener("click", analyser);
 }
 
 /* ------------------------------------------------------------------ démarrage */
 function demarrer() {
   ["#k-grid", "#s-grid", "#v-grid-a", "#v-grid-b"].forEach((s) => construireGrille($(s)));
-  $$(".stage").forEach(brancherLampe);
+  $$(".stage").forEach((st) => { brancherLampe(st); brancherPoussiere(st); });
   $$(".nav-item").forEach((b) => b.addEventListener("click", () => aller(b.dataset.view)));
 
   document.addEventListener("keydown", (e) => {

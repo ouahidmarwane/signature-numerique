@@ -1,1 +1,2 @@
 cryptography>=41.0
+pyhanko>=0.25
