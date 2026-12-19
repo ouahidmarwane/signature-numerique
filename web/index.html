@@ -91,6 +91,11 @@
         <svg class="ico" aria-hidden="true"><use href="#i-fingerprint"/></svg><span>Inspecter</span>
         <svg class="ico done" hidden><use href="#i-check"/></svg><kbd>4</kbd>
       </button>
+      <div class="nav-label nav-label-sep">Stockage</div>
+      <button class="nav-item" data-view="trousseau">
+        <svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg><span>Trousseau</span>
+        <span class="nav-count" id="tr-count" hidden></span><kbd>5</kbd>
+      </button>
     </nav>
 
     <section class="side-key">
@@ -381,6 +386,23 @@
         <div class="insp-results" id="insp-results" aria-live="polite">
           <p class="insp-vide" id="insp-vide">Aucun document inspecté.</p>
         </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-trousseau" hidden>
+      <header class="page-head">
+        <h1>Trousseau de clés</h1>
+        <p>Les clés créées ou importées sont enregistrées dans ce navigateur, sur ce PC. Choisissez celle qui signe ; une clé protégée demande son mot de passe, qui n'est jamais enregistré.</p>
+      </header>
+      <div class="status" id="tr-status" hidden><i class="dot"></i><span class="txt"></span></div>
+      <div class="tr-list" id="tr-list" aria-live="polite"></div>
+      <div class="tr-vide" id="tr-vide" hidden>
+        <svg class="ico" aria-hidden="true"><use href="#i-key"/></svg>
+        <div>
+          <p class="tr-vide-titre">Aucune clé enregistrée</p>
+          <p class="hint">Une clé générée ou importée à l'étape Clés apparaît ici.</p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="tr-aller">Créer ou importer une clé</button>
       </div>
     </section>
 
