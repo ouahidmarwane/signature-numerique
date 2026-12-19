@@ -789,3 +789,93 @@ class TestVercel(unittest.TestCase):
         self.assertIsNone(f("/../web_server.py"))
         self.assertIsNone(f("/../autorite/cle.pem"))
         self.assertIsNone(f("/inexistant.js"))
+
+
+class TestOffice(unittest.TestCase):
+    """Signatures Word / Excel réelles (Apache POI), sans accès réseau."""
+
+    DOSSIER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "donnees")
+
+    @classmethod
+    def setUpClass(cls):
+        import warnings
+        warnings.simplefilter("ignore")
+        from signature_tool import revocation, signatures_integrees as si
+        cls.si, cls.rv = si, revocation
+
+    def setUp(self):
+        from unittest import mock
+        hors_ligne = mock.Mock(side_effect=OSError("hors ligne"))
+        self.patches = [mock.patch.object(self.rv, "_http_get", hors_ligne),
+                        mock.patch.object(self.rv, "_http_post", hors_ligne)]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+
+    def _lire(self, nom):
+        with open(os.path.join(self.DOSSIER, nom), "rb") as f:
+            return f.read()
+
+    def _remplacer(self, donnees, partie, avant, apres):
+        import io
+        import zipfile
+        zin, sortie = zipfile.ZipFile(io.BytesIO(donnees)), io.BytesIO()
+        with zipfile.ZipFile(sortie, "w") as zout:
+            for i in zin.infolist():
+                b = zin.read(i.filename)
+                zout.writestr(i, b.replace(avant, apres) if i.filename == partie else b)
+        return sortie.getvalue()
+
+    def test_word_et_excel_signes(self):
+        for nom in ("hello-world-signed.docx", "hello-world-signed.xlsx"):
+            r = self.si.analyser(self._lire(nom), nom)
+            self.assertEqual(r["type"], "office")
+            s = r["signatures"][0]
+            # Certificat réel mais autorité non installée ici : signature intacte, non approuvée.
+            self.assertEqual(s["statut"], "non_approuve", nom)
+            self.assertIsNotNone(s["date"])
+            self.assertEqual(s["algorithme"], "RSA-SHA1")
+            self.assertTrue(s["certificat"]["titulaire"])
+
+    def test_texte_modifie(self):
+        doc = self._remplacer(self._lire("hello-world-signed.docx"), "word/document.xml", b"Hello", b"Hallo")
+        s = self.si.analyser(doc, "a.docx")["signatures"][0]
+        self.assertEqual(s["statut"], "modifie")
+        self.assertIn("/word/document.xml", s["message"])
+
+    def test_manifest_falsifie(self):
+        doc = self._remplacer(self._lire("hello-world-signed.docx"), "_xmlsignatures/sig1.xml",
+                              b"J6tKz74oCKWuuh1kFIF6KpEJFu8=", b"AAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+        self.assertEqual(self.si.analyser(doc, "a.docx")["signatures"][0]["statut"], "modifie")
+
+    def test_signature_falsifiee(self):
+        doc = self._remplacer(self._lire("hello-world-signed.docx"), "_xmlsignatures/sig1.xml",
+                              b"GJFLQd7I3lj", b"GJFLQd7I3lk")
+        self.assertEqual(self.si.analyser(doc, "a.docx")["signatures"][0]["statut"], "invalide")
+
+    def test_docx_sans_signature_et_archive_invalide(self):
+        import io
+        import zipfile
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("word/document.xml", "<w/>")
+        r = self.si.analyser(b.getvalue(), "vide.docx")
+        self.assertEqual(r["signatures"], [])
+        self.assertIn("Aucune signature", r["remarques"][0])
+        r = self.si.analyser(b"pas un zip", "faux.docx")
+        self.assertTrue(r["remarques"])
+
+    def test_xml_hostile_refuse(self):
+        import io
+        import zipfile
+        bombe = (b'<?xml version="1.0"?><!DOCTYPE a [<!ENTITY x SYSTEM "file:///c:/windows/win.ini">]>'
+                 b'<Signature xmlns="http://www.w3.org/2000/09/xmldsig#">&x;</Signature>')
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("_xmlsignatures/sig1.xml", bombe)
+        s = self.si.analyser(b.getvalue(), "piege.docx")["signatures"][0]
+        self.assertEqual(s["statut"], "invalide")
+        self.assertNotIn("fonts", s["message"].lower())

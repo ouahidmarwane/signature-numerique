@@ -87,6 +87,10 @@
         <svg class="ico"><use href="#i-shield"/></svg><span>Vérifier</span>
         <svg class="ico done" hidden><use href="#i-check"/></svg><kbd>3</kbd>
       </button>
+      <button class="nav-item" data-view="inspecter">
+        <svg class="ico"><use href="#i-fingerprint"/></svg><span>Inspecter</span>
+        <svg class="ico done" hidden><use href="#i-check"/></svg><kbd>4</kbd>
+      </button>
     </nav>
 
     <section class="side-key">
@@ -272,7 +276,7 @@
     <section class="view" id="view-verifier" hidden>
       <header class="page-head">
         <h1>Vérifier un document</h1>
-        <p>Déposez n'importe quel fichier : ses signatures intégrées (PDF, exécutables) sont lues et contrôlées. Pour les autres fichiers, ajoutez leur signature .p7s ou .sig</p>
+        <p>Déposez n'importe quel fichier : ses signatures intégrées (PDF, Word, Excel, PowerPoint, exécutables) sont lues et contrôlées. Pour les autres fichiers, ajoutez leur signature .p7s ou .sig</p>
       </header>
 
       <div class="workspace">
@@ -341,6 +345,41 @@
               <footer class="sheet-foot" id="v-foot">En attente</footer>
             </article>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-inspecter" hidden>
+      <header class="page-head">
+        <h1>Inspecter les signatures</h1>
+        <p>Toutes les signatures d'un document reçu, en détail : qui a signé, quand, avec quel certificat, et leur statut (intégrité, autorité, révocation OCSP / CRL).</p>
+      </header>
+
+      <div class="workspace">
+        <div class="panel">
+          <div class="field">
+            <span class="field-label">Document</span>
+            <div class="drop" id="i-drop">
+              <input type="file" id="i-file" multiple aria-label="Choisir le document à inspecter, et sa signature détachée si elle existe">
+              <span class="ico-box"><svg class="ico"><use href="#i-fingerprint"/></svg></span>
+              <span class="drop-txt">
+                <span class="drop-title" id="i-drop-title">Déposer le document</span>
+                <span class="drop-meta" id="i-drop-meta">PDF, Word, Excel, PowerPoint, .exe… · avec son .p7s s'il en a un</span>
+              </span>
+            </div>
+            <span class="hint">Pour un fichier signé à part (.txt, image…), déposez-le en même temps que son .p7s ou .sig</span>
+          </div>
+
+          <dl class="insp-doc" id="i-doc" hidden>
+            <div><dt>Taille</dt><dd id="i-taille"></dd></div>
+            <div><dt>Signatures</dt><dd id="i-nb"></dd></div>
+            <div class="large"><dt>SHA-256</dt><dd id="i-sha" class="mono"></dd></div>
+          </dl>
+          <div class="status" id="i-status" hidden><i class="dot"></i><span class="txt"></span></div>
+        </div>
+
+        <div class="insp-results" id="i-results" aria-live="polite">
+          <p class="insp-vide" id="i-vide">Aucun document inspecté.</p>
         </div>
       </div>
     </section>

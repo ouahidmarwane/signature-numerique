@@ -292,7 +292,7 @@ function brancherLampe(stage) {
 }
 
 /* ------------------------------------------------------------------ navigation */
-const VUES = ["cles", "signer", "verifier"];
+const VUES = ["cles", "signer", "verifier", "inspecter"];
 function aller(vue, instantane = false) {
   if (!VUES.includes(vue)) vue = "cles";
   $$(".nav-item").forEach((b) => {
@@ -968,6 +968,110 @@ function brancherVerifier() {
   $("#v-go").addEventListener("click", analyser);
 }
 
+/* ------------------------------------------------------------------ vue Inspecter */
+const EXT_SIGNATURE = /\.(p7s|sig)$/i;
+const ROLES = { signataire: "Signataire", "intermédiaire": "Autorité intermédiaire", racine: "Autorité racine", "auto-signé": "Auto-signé" };
+
+// Le contenu vient de fichiers reçus : textContent uniquement, jamais innerHTML.
+function elem(tag, cls, texte) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (texte !== undefined && texte !== null) e.textContent = texte;
+  return e;
+}
+function ligne(dl, terme, valeur, mono = false) {
+  if (!valeur) return;
+  const d = elem("div");
+  d.append(elem("dt", "", terme), elem("dd", mono ? "mono" : "", valeur));
+  dl.append(d);
+}
+const jour = (iso) => new Date(iso).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" });
+
+function ficheSignature(sg, n) {
+  const c = sg.certificat || {};
+  const carte = elem("article", `insp-card st-${sg.statut}`);
+  const tete = elem("header", "ic-head");
+  const titre = elem("div", "ic-titre");
+  titre.append(elem("span", "ic-n", `Signature ${n}`), elem("h3", "", c.titulaire || "Signataire inconnu"));
+  tete.append(titre, elem("span", "ic-badge", LIBELLES[sg.statut] || sg.statut));
+  carte.append(tete, elem("p", "ic-msg", sg.message));
+  if (sg.avertissement) carte.append(elem("p", "ic-warn", sg.avertissement));
+
+  const dl = elem("dl", "ic-grid");
+  ligne(dl, "Format", sg.format);
+  ligne(dl, "Signé le", sg.date ? formatDate(sg.date) : sg.horodatage ? formatDate(sg.horodatage) : "Date non indiquée");
+  ligne(dl, "Algorithme", sg.algorithme);
+  ligne(dl, "Motif", sg.motif);
+  ligne(dl, "Émis par", c.emetteur && (c.auto_signe ? `${c.emetteur} (auto-signé)` : c.emetteur));
+  ligne(dl, "Validité du certificat", c.debut && `${jour(c.debut)} → ${jour(c.fin)}`);
+  ligne(dl, "N° de série", c.serie, true);
+  ligne(dl, "Empreinte (Windows)", c.empreinte_sha1, true);
+  ligne(dl, "Couverture", sg.couverture);
+  carte.append(dl);
+
+  if (sg.chaine?.length) {
+    carte.append(elem("h4", "ic-sous", "Chaîne de certification"));
+    const ol = elem("ol", "ic-chaine");
+    for (const e of sg.chaine) {
+      const li = elem("li", e.racine_approuvee ? "is-ok" : "");
+      li.append(elem("b", "", e.titulaire), elem("span", "", [ROLES[e.role] || e.role,
+        `jusqu'au ${jour(e.fin)}${e.expire ? " (expiré)" : ""}`,
+        e.racine_approuvee ? "racine reconnue" : "",
+        e.revocation?.etat && e.revocation.etat !== "sans_objet" ? `révocation : ${(REVOCATION[e.revocation.etat] || ["?"])[0]}` : ""]
+        .filter(Boolean).join(" · ")));
+      ol.append(li);
+    }
+    carte.append(ol);
+  }
+  if (sg.revocation) {
+    const [lib] = REVOCATION[sg.revocation.etat] || ["?"];
+    const rv = elem("div", `ic-rev rv-${sg.revocation.etat}`);
+    rv.append(elem("b", "", `Révocation : ${lib}`), elem("span", "", texteRevocation(sg.revocation)));
+    carte.append(rv);
+  }
+  return carte;
+}
+
+async function inspecter(fichiers) {
+  const sigF = fichiers.find((f) => EXT_SIGNATURE.test(f.name) && fichiers.length > 1);
+  const doc = fichiers.find((f) => f !== sigF);
+  const res = $("#i-results");
+  if (!doc) return;
+  if (fichiers.some((f) => f.size > TAILLE_MAX)) { statut($("#i-status"), "err", "Fichier trop volumineux (48 Mo maximum)"); return; }
+  afficherDepot($("#i-drop"), $("#i-drop-title"), $("#i-drop-meta"), doc.name,
+    sigF ? `${formatTaille(doc.size)} · avec ${sigF.name}` : formatTaille(doc.size));
+  statut($("#i-status"), "", "Lecture des signatures et contrôle des certificats…");
+  res.classList.add("is-busy");
+  try {
+    const corps = { fichier: await lireBase64(doc), nom: doc.name };
+    if (sigF) Object.assign(corps, { signature_fichier: await lireBase64(sigF), nom_signature: sigF.name });
+    const r = await api("analyze", corps);
+    $("#i-doc").hidden = false;
+    $("#i-taille").textContent = formatTaille(r.taille);
+    $("#i-nb").textContent = String(r.signatures.length);
+    $("#i-sha").textContent = r.sha256;
+    res.textContent = "";
+    r.signatures.forEach((sg, k) => res.append(ficheSignature(sg, k + 1)));
+    for (const rq of r.remarques) res.append(elem("p", "insp-note", rq));
+    const v = verdictGlobal(r.signatures);
+    const ton = v === "valide" ? "ok" : ["non_approuve", "a_completer", "cle_requise"].includes(v) ? "warn" : v === "aucune" ? "" : "err";
+    statut($("#i-status"), ton, v === "aucune" ? "Aucune signature trouvée"
+      : `${r.signatures.length} signature${r.signatures.length > 1 ? "s" : ""} · statut global : ${LIBELLES[v]}`);
+    marquerEtape("inspecter", true);
+  } catch (e) {
+    statut($("#i-status"), "err", e.message);
+  } finally {
+    res.classList.remove("is-busy");
+  }
+}
+
+function brancherInspecter() {
+  const zone = $("#i-drop"), input = $("#i-file");
+  ["dragenter", "dragover"].forEach((t) => zone.addEventListener(t, () => zone.classList.add("is-over")));
+  ["dragleave", "drop"].forEach((t) => zone.addEventListener(t, () => zone.classList.remove("is-over")));
+  input.addEventListener("change", () => { const f = [...input.files]; input.value = ""; if (f.length) inspecter(f); });
+}
+
 /* ------------------------------------------------------------------ démarrage */
 function demarrer() {
   ["#k-grid", "#s-grid", "#v-grid-a", "#v-grid-b"].forEach((s) => construireGrille($(s)));
@@ -977,7 +1081,7 @@ function demarrer() {
   document.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.target.closest("input, textarea, select")) return;
-    const i = ["1", "2", "3"].indexOf(e.key);
+    const i = ["1", "2", "3", "4"].indexOf(e.key);
     if (i >= 0) aller(VUES[i], true); // raccourci clavier : changement immédiat, sans animation
   });
 
@@ -989,6 +1093,7 @@ function demarrer() {
   brancherCles();
   brancherSigner();
   brancherVerifier();
+  brancherInspecter();
   majCle();
   aller(location.hash.slice(1) || "cles");
 }
