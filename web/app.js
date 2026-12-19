@@ -355,8 +355,22 @@ function cleVerification() {
   return null;
 }
 
+/* Clé active conservée pour cet onglet : survit à l'actualisation, effacée à sa fermeture.
+   sessionStorage (pas localStorage) pour ne pas laisser la clé privée sur le disque du PC. */
+const CLE_SESSION = "signature-numerique.cle";
+function memoriserCle(c) {
+  try {
+    if (c) sessionStorage.setItem(CLE_SESSION, JSON.stringify(c));
+    else sessionStorage.removeItem(CLE_SESSION);
+  } catch { /* stockage indisponible (navigation privée stricte) : la clé reste en mémoire seulement */ }
+}
+function cleMemorisee() {
+  try { return JSON.parse(sessionStorage.getItem(CLE_SESSION) || "null"); } catch { return null; }
+}
+
 function majCle() {
   const c = etat.cle;
+  memoriserCle(c);
   if (c && c.empreinte !== majCle.derniere) { effet($(".side-card"), "is-lit"); onde($(".side-card")); }
   majCle.derniere = c?.empreinte;
   $("#side-empty").hidden = !!c;
@@ -435,7 +449,7 @@ function remplirFeuilleCle() {
   const parAutorite = c.confiance?.etat === "plateforme";
   $("#k-sub").textContent = c.origine === "Importée"
     ? (c.certificatCree ? "Clé importée, certificat émis par l'autorité" : "Importé depuis un fichier")
-    : `Certificat ${parAutorite ? "émis par l'autorité de la plateforme" : "créé"} le ${formatDate(new Date().toISOString())}`;
+    : `Certificat ${parAutorite ? "émis par l'autorité de la plateforme" : "créé"} le ${formatDate(c.cree || new Date().toISOString())}`;
   $("#k-taille").textContent = `${c.taille} bits`;
   $("#k-exp").textContent = c.cert
     ? new Date(c.cert.fin).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" })
@@ -454,6 +468,7 @@ function cleDepuisReponse(r, mdp, origine) {
     empreinte: r.empreinte, taille: r.taille, exposant: r.exposant, chiffree: r.chiffree, mdp, origine,
     certificat: r.certificat || null, cert: r.cert || null, pfx: r.pfx || null,
     approuve: !!r.approuve, confiance: r.confiance || null, certificatCree: !!r.certificat_cree,
+    cree: new Date().toISOString(),
   };
 }
 
@@ -1136,7 +1151,9 @@ function demarrer() {
   brancherSigner();
   brancherVerifier();
   brancherInspecter();
+  etat.cle = cleMemorisee();
   majCle();
+  if (etat.cle) { afficherFichiersCle(); void remplirFeuilleCle(); }
   aller(location.hash.slice(1) || "cles");
 }
 
