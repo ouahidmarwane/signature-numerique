@@ -6,6 +6,8 @@ Exemples :
     python main.py sign   document.pdf --cle cles/cle_privee.pem --mdp secret --nom "Alice"
     python main.py verify document.pdf --cle cles/cle_publique.pem
     python main.py hash   document.pdf
+    python main.py windows document.docx --cle moi.pfx --mdp secret
+          (signature visible dans Propriétés › Signatures numériques de Windows)
     python main.py gui
 """
 
@@ -77,6 +79,63 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0 if res.valide else 1
 
 
+def cmd_windows(args: argparse.Namespace) -> int:
+    """Signe le fichier avec un certificat X.509 et installe un catalogue signé :
+    Windows affiche alors la signature dans Propriétés › Signatures numériques."""
+    from signature_tool import signatures_integrees as si
+
+    if args.cle.lower().endswith((".pfx", ".p12")):
+        with open(args.cle, "rb") as f:
+            cle, cert = si.charger_pfx(f.read(), args.mdp)
+    else:
+        cle = _charger_cle_privee(args.cle, args.mdp)
+        cert = si.creer_certificat(cle, args.nom or "Signataire")
+    with open(args.fichier, "rb") as f:
+        donnees = f.read()
+    try:
+        r = si.signer(donnees, os.path.basename(args.fichier), cle, cert, args.motif or "")
+    except si.ErreurSignature as e:
+        raise ValueError(str(e)) from None
+    dossier = os.path.dirname(os.path.abspath(args.fichier))
+    sortie = os.path.join(dossier, r["nom"])
+    with open(sortie, "wb") as f:
+        f.write(r["contenu"])
+    print(f"Format    : {r['format']}")
+    print(f"Écrit     : {sortie}")
+    if r["type"] == "authenticode":
+        print("Signature intégrée : visible dans Propriétés › Signatures numériques.")
+        return 0
+    couvert = sortie if r["type"] == "pdf" else os.path.abspath(args.fichier)
+    cat = os.path.join(dossier, r["nom_catalogue"])
+    with open(cat, "wb") as f:
+        f.write(r["catalogue"])
+    print(f"Catalogue : {cat}")
+    if args.sans_installation:
+        return 0
+    print("Installation du catalogue : acceptez la demande d'autorisation de Windows...")
+    try:
+        nom = si.installer_catalogue(r["catalogue"])
+    except si.ErreurSignature as e:
+        raise ValueError(str(e)) from None
+    print(f"Installé  : {nom}")
+    print(f"Clic droit sur « {couvert} » › Propriétés › Signatures numériques.")
+    if not si.est_approuve(cert):
+        print("Remarque : certificat auto-signé non approuvé sur ce PC (Windows l'indiquera "
+              "dans « Détails »). Voir le bouton « Faire confiance » de l'interface web.")
+    return 0
+
+
+def cmd_windows_retirer(args: argparse.Namespace) -> int:
+    from signature_tool import signatures_integrees as si
+
+    try:
+        si.retirer_catalogue(args.nom)
+    except si.ErreurSignature as e:
+        raise ValueError(str(e)) from None
+    print(f"Catalogue retiré : {args.nom}")
+    return 0
+
+
 def cmd_hash(args: argparse.Namespace) -> int:
     print(f"{cc.sha256_fichier(args.fichier).hex()}  {args.fichier}")
     return 0
@@ -118,6 +177,21 @@ def construire_parser() -> argparse.ArgumentParser:
     v.add_argument("--cle", required=True, help="Clé publique PEM")
     v.add_argument("--signature", help="Fichier de signature (défaut : <fichier>.sig)")
     v.set_defaults(func=cmd_verify)
+
+    win = sub.add_parser("windows", help="Signer avec certificat X.509 et afficher la signature "
+                                         "dans Propriétés › Signatures numériques")
+    win.add_argument("fichier")
+    win.add_argument("--cle", required=True, help="Clé privée PEM ou fichier .pfx")
+    win.add_argument("--mdp", help="Mot de passe de la clé / du .pfx")
+    win.add_argument("--nom", help="Titulaire du certificat (clé PEM uniquement)")
+    win.add_argument("--motif", help="Motif de la signature (PDF)")
+    win.add_argument("--sans-installation", action="store_true",
+                     help="Créer le catalogue .cat sans l'installer")
+    win.set_defaults(func=cmd_windows)
+
+    wr = sub.add_parser("windows-retirer", help="Désinstaller un catalogue installé par cet outil")
+    wr.add_argument("nom", help="Nom du catalogue (SignatureNumerique_....cat)")
+    wr.set_defaults(func=cmd_windows_retirer)
 
     h = sub.add_parser("hash", help="Calculer le SHA-256 d'un fichier")
     h.add_argument("fichier")

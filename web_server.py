@@ -19,6 +19,7 @@ import os
 import threading
 import traceback
 import webbrowser
+from urllib.parse import urlsplit
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 from signature_tool import autorite
@@ -213,6 +214,8 @@ def api_sign(corps: dict) -> dict:
         "format": r["format"],
         "nom": r["nom"],
         "contenu": base64.b64encode(r["contenu"]).decode(),
+        "catalogue": base64.b64encode(r["catalogue"]).decode() if r.get("catalogue") else None,
+        "nom_catalogue": r.get("nom_catalogue"),
         "signataire": si.info_certificat(cert)["titulaire"],
         "taille_cle": cle.key_size,
         "sha256": cc.sha256_donnees(donnees).hex(),
@@ -258,6 +261,24 @@ def api_autorite(corps: dict) -> dict:
             "revoques": len(autorite.revoques()), "url_crl": "/api/autorite.crl"}
 
 
+def api_catalogue(corps: dict) -> dict:
+    """Installe (ou retire) un catalogue signé dans Windows : la signature apparaît
+    alors dans Propriétés › Signatures numériques du fichier couvert."""
+    action = corps.get("action")
+    try:
+        if action == "installer":
+            cat = _depuis_b64(str(_requis(corps, "catalogue")), "catalogue")
+            if not si.est_catalogue_outil(cat):
+                raise ErreurAPI("Ce fichier n'est pas un catalogue signé produit par cet outil.")
+            return {"nom": si.installer_catalogue(cat)}
+        if action == "retirer":
+            si.retirer_catalogue(str(_requis(corps, "nom")))
+            return {"retire": True}
+    except si.ErreurSignature as e:
+        raise ErreurAPI(str(e)) from None
+    raise ErreurAPI("Action inconnue.")
+
+
 def api_verify(corps: dict) -> dict:
     donnees = _fichier(corps)
     infos = _requis(corps, "signature")
@@ -290,6 +311,7 @@ ROUTES = {
     "/api/analyze": api_analyze,
     "/api/certifier": api_certifier,
     "/api/autorite": api_autorite,
+    "/api/catalogue": api_catalogue,
 }
 
 
@@ -321,14 +343,17 @@ def origine_autorisee(entetes, hotes_locaux: tuple[str, ...] | None) -> bool:
     if hotes_locaux is not None:
         if hote not in hotes_locaux:
             return False
-        origines = (f"http://{hote}",)
+        schemas = ("http",)  # le serveur local écoute en clair
     else:
         hote = entetes.get("X-Forwarded-Host") or hote
         if not hote:
             return False
-        origines = (f"https://{hote}", f"http://{hote}")
+        schemas = ("https", "http")
     origine = entetes.get("Origin")
-    return origine is None or origine in origines
+    if origine is None:
+        return True
+    url = urlsplit(origine)
+    return url.scheme in schemas and url.netloc == hote and not url.path
 
 
 def traiter(chemin: str, entetes, lire_corps, hotes_locaux) -> tuple[int, dict]:

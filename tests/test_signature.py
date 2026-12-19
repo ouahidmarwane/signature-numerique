@@ -387,6 +387,67 @@ class TestSignaturesIntegrees(unittest.TestCase):
         modifie = signe["contenu"].replace(b"bonjour", b"bonsoir")
         self.assertEqual(self.si.analyser(modifie, signe["nom"])["signatures"][0]["statut"], "modifie")
 
+    def _catalogue_couvre(self, catalogue: bytes, nom: str, donnees: bytes) -> str:
+        """Statut de Test-FileCatalog (« Valid » si le catalogue contient l'empreinte du fichier)."""
+        import subprocess
+        d = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(d, nom), "wb") as f:
+                f.write(donnees)
+            cat = os.path.join(d, "c.cat")
+            with open(cat, "wb") as f:
+                f.write(catalogue)
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                 "(Test-FileCatalog -Path $env:F -CatalogFilePath $env:C).ToString()"],
+                capture_output=True, text=True, timeout=120,
+                env={**os.environ, "F": os.path.join(d, nom), "C": cat},
+            )
+            return r.stdout.strip()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    @unittest.skipUnless(sys.platform == "win32", "Catalogues Windows")
+    def test_catalogue_pdf_couvre_le_pdf_signe(self):
+        r = self.si.signer(self.pdf, "contrat.pdf", self.cle, self.cert)
+        self.assertTrue(self.si.est_catalogue_outil(r["catalogue"]))
+        self.assertTrue(r["nom_catalogue"].startswith(self.si.PREFIXE_CATALOGUE))
+        self.assertEqual(self._catalogue_couvre(r["catalogue"], r["nom"], r["contenu"]), "Valid")
+        self.assertNotEqual(self._catalogue_couvre(r["catalogue"], "contrat.pdf", self.pdf), "Valid")
+
+    @unittest.skipUnless(sys.platform == "win32", "Catalogues Windows")
+    def test_catalogue_docx_signe_par_le_certificat(self):
+        import subprocess
+        docx = b"PK\x03\x04 faux docx pour le test"
+        r = self.si.signer(docx, "rapport.docx", self.cle, self.cert)
+        self.assertEqual(r["type"], "cms")
+        self.assertEqual(self._catalogue_couvre(r["catalogue"], "rapport.docx", docx), "Valid")
+        self.assertNotEqual(self._catalogue_couvre(r["catalogue"], "rapport.docx", docx + b"!"), "Valid")
+        d = tempfile.mkdtemp()
+        try:
+            cat = os.path.join(d, "c.cat")
+            with open(cat, "wb") as f:
+                f.write(r["catalogue"])
+            sujet = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                 "(Get-AuthenticodeSignature -LiteralPath $env:C).SignerCertificate.Subject"],
+                capture_output=True, text=True, timeout=120, env={**os.environ, "C": cat},
+            ).stdout.strip()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        self.assertEqual(sujet, "CN=Alice Test")
+
+    def test_catalogue_refuse_autre_contenu(self):
+        self.assertFalse(self.si.est_catalogue_outil(self.pdf))
+        self.assertFalse(self.si.est_catalogue_outil(b""))
+        p7s = self.si.signer_cms(b"bonjour", self.cle, self.cert)
+        self.assertFalse(self.si.est_catalogue_outil(p7s))
+
+    def test_retrait_limite_aux_catalogues_de_l_outil(self):
+        for nom in ("oem1.cat", "Microsoft-Windows-Client.cat", "SignatureNumerique_x.exe"):
+            with self.assertRaises(self.si.ErreurSignature):
+                self.si.retirer_catalogue(nom)
+
 
 class TestGardeOrigine(unittest.TestCase):
     """Le serveur refuse les requêtes envoyées par une autre page web."""
