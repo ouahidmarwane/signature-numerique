@@ -28,7 +28,7 @@ from urllib.parse import unquote
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from lxml import etree
@@ -276,3 +276,215 @@ def signatures(donnees: bytes) -> tuple[list[dict], str | None]:
         except (ErreurOffice, etree.XMLSyntaxError, ValueError, KeyError, AttributeError) as e:
             resultats.append({"erreur": str(e)[:160] or type(e).__name__, "partie": nom})
     return resultats, None
+
+
+# ---------------------------------------------------------------------------
+# Signature : intègre une signature XML-DSig au paquet, comme Word le fait
+# ---------------------------------------------------------------------------
+XADES = "http://uri.etsi.org/01903/v1.3.2#"  # NOSONAR — identifiant d'espace de noms, jamais téléchargé
+DIGSIG = "http://schemas.microsoft.com/office/2006/digsig"  # NOSONAR — idem
+TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"  # NOSONAR — idem
+R_ORIGINE = "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin"  # NOSONAR
+R_SIGNATURE = "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/signature"  # NOSONAR
+CT_ORIGINE = "application/vnd.openxmlformats-package.digital-signature-origin"
+CT_SIGNATURE = "application/vnd.openxmlformats-package.digital-signature-xmlsignature+xml"
+SHA256 = "http://www.w3.org/2001/04/xmlenc#sha256"  # NOSONAR — identifiant d'algorithme
+RSA_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"  # NOSONAR — idem
+C14N_10 = next(iter(C14N))
+
+
+def _el(parent, tag, texte=None, **attrs):
+    e = etree.SubElement(parent, tag, {k: v for k, v in attrs.items() if v is not None})
+    if texte is not None:
+        e.text = texte
+    return e
+
+
+def _types(octets: bytes) -> tuple[dict[str, str], dict[str, str]]:
+    """[Content_Types].xml -> (Override par nom de partie, Default par extension)."""
+    doc = etree.fromstring(octets, _PARSEUR)
+    over = {e.get("PartName", "").lstrip("/").lower(): e.get("ContentType") for e in doc.findall(f"{{{TYPES}}}Override")}
+    defaut = {e.get("Extension", "").lower(): e.get("ContentType") for e in doc.findall(f"{{{TYPES}}}Default")}
+    return over, defaut
+
+
+def _type_partie(nom: str, over: dict, defaut: dict) -> str:
+    return over.get(nom.lower()) or defaut.get(nom.rsplit(".", 1)[-1].lower()) or "application/octet-stream"
+
+
+def _relations(octets: bytes | None):
+    if octets is None:
+        return etree.Element(f"{{{RELS}}}Relationships", nsmap={None: RELS})
+    return etree.fromstring(octets, _PARSEUR)
+
+
+def _ajouter_relation(doc, type_, cible: str) -> None:
+    ids = {r.get("Id") for r in doc}
+    n = 1
+    while f"rId{n}" in ids:
+        n += 1
+    _el(doc, f"{{{RELS}}}Relationship", Id=f"rId{n}", Type=type_, Target=cible)
+
+
+def _octets_xml(doc) -> bytes:
+    return etree.tostring(doc, xml_declaration=True, encoding="UTF-8", standalone=True)
+
+
+def _reference(parent, uri: str, type_=None, transforms=()):
+    ref = _el(parent, f"{{{DS}}}Reference", URI=uri, Type=type_)
+    if transforms:
+        bloc = _el(ref, f"{{{DS}}}Transforms")
+        for t in transforms:
+            bloc.append(t)
+    _el(ref, f"{{{DS}}}DigestMethod", Algorithm=SHA256)
+    _el(ref, f"{{{DS}}}DigestValue")
+    return ref
+
+
+def _sceller(ref, octets: bytes) -> None:
+    ref.find("ds:DigestValue", NS).text = base64.b64encode(hashlib.sha256(octets).digest()).decode()
+
+
+def _manifest(objet, paquet: dict[str, bytes], noms: dict[str, str], over, defaut) -> None:
+    """Manifest : une Reference par partie du document, empreinte comprise."""
+    manifest = _el(objet, f"{{{DS}}}Manifest")
+    lecteur = _Paquet(paquet)
+    for p in sorted(noms):
+        if _hors_signature(p):
+            continue
+        nom, transforms = noms[p], []
+        if p.endswith(".rels"):
+            t = etree.Element(f"{{{DS}}}Transform", Algorithm=T_RELATIONS)
+            for r in _relations(paquet[nom]).findall(f"{{{RELS}}}Relationship"):
+                if r.get("Type") != R_ORIGINE:  # l'origine des signatures change à chaque signature
+                    etree.SubElement(t, f"{{{MDSSI}}}RelationshipReference", nsmap={"mdssi": MDSSI},
+                                     SourceId=r.get("Id"))
+            transforms = [t, etree.Element(f"{{{DS}}}Transform", Algorithm=C14N_10)]
+        ref = _reference(manifest, f"/{nom}?ContentType={_type_partie(p, over, defaut)}", transforms=transforms)
+        _sceller(ref, _octets_partie(ref.get("URI"), transforms, lecteur, noms))
+
+
+class _Paquet:
+    """Interface `read` de ZipFile sur les parties en mémoire (réutilise _octets_partie)."""
+
+    def __init__(self, parties: dict[str, bytes]):
+        self._parties = parties
+
+    def read(self, nom: str) -> bytes:
+        return self._parties[nom]
+
+
+def _xml_signature(paquet, noms, cert, autres, motif: str, maintenant: dt.datetime):
+    """Élément Signature complet, sauf SignatureValue (remplie par l'appelant)."""
+    over, defaut = _types(paquet[noms["[content_types].xml"]])
+    sig = etree.Element(f"{{{DS}}}Signature", nsmap={None: DS}, Id="idPackageSignature")
+    signed_info = _el(sig, f"{{{DS}}}SignedInfo")
+    _el(signed_info, f"{{{DS}}}CanonicalizationMethod", Algorithm=C14N_10)
+    _el(signed_info, f"{{{DS}}}SignatureMethod", Algorithm=RSA_SHA256)
+    valeur = _el(sig, f"{{{DS}}}SignatureValue")
+    x509data = _el(_el(sig, f"{{{DS}}}KeyInfo"), f"{{{DS}}}X509Data")
+    for c in [cert, *autres]:
+        _el(x509data, f"{{{DS}}}X509Certificate", base64.b64encode(c.public_bytes(serialization.Encoding.DER)).decode())
+
+    horodatage = maintenant.strftime("%Y-%m-%dT%H:%M:%SZ")
+    paquet_obj = _el(sig, f"{{{DS}}}Object", Id="idPackageObject")
+    _manifest(paquet_obj, paquet, noms, over, defaut)
+    prop = _el(_el(paquet_obj, f"{{{DS}}}SignatureProperties"), f"{{{DS}}}SignatureProperty",
+               Id="idSignatureTime", Target="#idPackageSignature")
+    temps = etree.SubElement(prop, f"{{{MDSSI}}}SignatureTime", nsmap={"mdssi": MDSSI})
+    _el(temps, f"{{{MDSSI}}}Format", "YYYY-MM-DDThh:mm:ssTZD")
+    _el(temps, f"{{{MDSSI}}}Value", horodatage)
+
+    office_obj = _el(sig, f"{{{DS}}}Object", Id="idOfficeObject")
+    prop = _el(_el(office_obj, f"{{{DS}}}SignatureProperties"), f"{{{DS}}}SignatureProperty",
+               Id="idOfficeV1Details", Target="#idPackageSignature")
+    v1 = etree.SubElement(prop, f"{{{DIGSIG}}}SignatureInfoV1", nsmap={None: DIGSIG})
+    for tag, texte in (("SetupID", ""), ("SignatureText", ""), ("SignatureImage", ""),
+                       ("SignatureComments", motif or ""), ("WindowsVersion", "10.0"),
+                       ("OfficeVersion", "16.0"), ("ApplicationVersion", "16.0"), ("Monitors", "1"),
+                       ("HorizontalResolution", "1920"), ("VerticalResolution", "1080"),
+                       ("ColorDepth", "32"), ("SignatureProviderId", "{00000000-0000-0000-0000-000000000000}"),
+                       ("SignatureProviderUrl", ""), ("SignatureProviderDetails", "9"),
+                       ("SignatureType", "1")):
+        _el(v1, f"{{{DIGSIG}}}{tag}", texte)
+
+    qualif = etree.SubElement(_el(sig, f"{{{DS}}}Object"), f"{{{XADES}}}QualifyingProperties",
+                              nsmap={"xd": XADES}, Target="#idPackageSignature")
+    proprietes = _el(_el(qualif, f"{{{XADES}}}SignedProperties", Id="idSignedProperties"),
+                     f"{{{XADES}}}SignedSignatureProperties")
+    _el(proprietes, f"{{{XADES}}}SigningTime", horodatage)
+    xcert = _el(_el(proprietes, f"{{{XADES}}}SigningCertificate"), f"{{{XADES}}}Cert")
+    empreinte = _el(xcert, f"{{{XADES}}}CertDigest")
+    _el(empreinte, f"{{{DS}}}DigestMethod", Algorithm=SHA256)
+    _el(empreinte, f"{{{DS}}}DigestValue",
+        base64.b64encode(cert.fingerprint(hashes.SHA256())).decode())
+    serie = _el(xcert, f"{{{XADES}}}IssuerSerial")
+    _el(serie, f"{{{DS}}}X509IssuerName", cert.issuer.rfc4514_string())
+    _el(serie, f"{{{DS}}}X509SerialNumber", str(cert.serial_number))
+    _el(_el(proprietes, f"{{{XADES}}}SignaturePolicyIdentifier"), f"{{{XADES}}}SignaturePolicyImplied")
+
+    obj = "http://www.w3.org/2000/09/xmldsig#Object"  # NOSONAR — identifiant de type
+    for uri, type_, transforms in (("#idPackageObject", obj, ()), ("#idOfficeObject", obj, ()),
+                                   ("#idSignedProperties", "http://uri.etsi.org/01903#SignedProperties",  # NOSONAR
+                                    (etree.Element(f"{{{DS}}}Transform", Algorithm=C14N_10),))):
+        ref = _reference(signed_info, uri, type_, transforms)
+        _sceller(ref, _octets_internes(uri, list(transforms), sig))
+    return sig, signed_info, valeur
+
+
+def signer_office(donnees: bytes, cle: rsa.RSAPrivateKey, cert: x509.Certificate,
+                  autres: list[x509.Certificate] = (), motif: str = "") -> bytes:
+    """Ajoute une signature XML-DSig au paquet (onglet Signatures de Word/Excel/PowerPoint).
+    Les signatures déjà présentes sont conservées."""
+    try:
+        source = zipfile.ZipFile(BytesIO(donnees))
+    except zipfile.BadZipFile:
+        raise ErreurOffice("Document Office illisible (ce n'est pas une archive valide).") from None
+    infos = [i for i in source.infolist() if not i.is_dir()]
+    if sum(i.file_size for i in infos) > TAILLE_MAX:
+        raise ErreurOffice("Document trop volumineux une fois décompressé.")
+    paquet = {i.filename: source.read(i) for i in infos}
+    noms = {n.lower(): n for n in paquet}
+    if "[content_types].xml" not in noms or "_rels/.rels" not in noms:
+        raise ErreurOffice("Ce n'est pas un document Office (parties OPC manquantes).")
+
+    # 1. Origine des signatures (créée à la première signature), reliée depuis _rels/.rels.
+    racine = _relations(paquet[noms["_rels/.rels"]])
+    origine = next((r.get("Target").lstrip("/") for r in racine if r.get("Type") == R_ORIGINE), None)
+    if origine is None:
+        origine = "_xmlsignatures/origin.sigs"
+        _ajouter_relation(racine, R_ORIGINE, origine)
+        paquet[noms["_rels/.rels"]] = _octets_xml(racine)
+        paquet.setdefault(origine, b"")
+    dossier, fichier = origine.rsplit("/", 1) if "/" in origine else ("", origine)
+    rels_origine = f"{dossier}/_rels/{fichier}.rels".lstrip("/")
+    n = 1
+    while f"{dossier}/sig{n}.xml".lstrip("/").lower() in noms:
+        n += 1
+    nom_sig = f"{dossier}/sig{n}.xml".lstrip("/")
+    existant = noms.get(rels_origine.lower())
+    relations = _relations(paquet[existant] if existant else None)
+    _ajouter_relation(relations, R_SIGNATURE, f"sig{n}.xml")
+    paquet[existant or rels_origine] = _octets_xml(relations)
+
+    # 2. Types de contenu de l'origine et de la nouvelle signature.
+    cle_types = noms["[content_types].xml"]
+    types = etree.fromstring(paquet[cle_types], _PARSEUR)
+    over, defaut = _types(paquet[cle_types])
+    if _type_partie(origine, over, defaut) != CT_ORIGINE:
+        etree.SubElement(types, f"{{{TYPES}}}Override", PartName=f"/{origine}", ContentType=CT_ORIGINE)
+    etree.SubElement(types, f"{{{TYPES}}}Override", PartName=f"/{nom_sig}", ContentType=CT_SIGNATURE)
+    paquet[cle_types] = _octets_xml(types)
+
+    # 3. La signature elle-même, sur l'état final des parties.
+    noms = {k.lower(): k for k in paquet}
+    sig, signed_info, valeur = _xml_signature(paquet, noms, cert, list(autres), motif,
+                                              dt.datetime.now(dt.timezone.utc))
+    valeur.text = base64.b64encode(cle.sign(_c14n(signed_info, C14N_10), padding.PKCS1v15(), hashes.SHA256())).decode()
+    paquet[nom_sig] = _octets_xml(sig)
+
+    sortie = BytesIO()
+    with zipfile.ZipFile(sortie, "w", zipfile.ZIP_DEFLATED) as z:
+        for nom, octets in paquet.items():  # ordre d'origine ([Content_Types].xml en tête)
+            z.writestr(nom, octets)
+    return sortie.getvalue()

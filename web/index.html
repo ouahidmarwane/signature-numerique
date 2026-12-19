@@ -200,7 +200,7 @@
     <section class="view" id="view-signer" hidden>
       <header class="page-head">
         <h1>Signer un document</h1>
-        <p>Un PDF ou un exécutable reçoit une signature intégrée, visible dans Windows ou dans le lecteur PDF ; tout autre fichier reçoit une signature .p7s à joindre</p>
+        <p>Un PDF, un document Word, Excel ou PowerPoint ou un exécutable reçoit une signature intégrée, visible dans le logiciel qui l'ouvre ; tout autre fichier est réuni avec sa signature dans un seul fichier .p7m</p>
       </header>
 
       <div class="workspace">
@@ -276,7 +276,7 @@
     <section class="view" id="view-verifier" hidden>
       <header class="page-head">
         <h1>Vérifier un document</h1>
-        <p>Déposez n'importe quel fichier : ses signatures intégrées (PDF, Word, Excel, PowerPoint, exécutables) sont lues et contrôlées. Pour les autres fichiers, ajoutez leur signature .p7s ou .sig</p>
+        <p>Déposez n'importe quel fichier : ses signatures intégrées (PDF, Word, Excel, PowerPoint, exécutables) sont lues et contrôlées. Un .p7m contient déjà le document et sa signature ; pour une ancienne signature à part, ajoutez son .p7s ou .sig</p>
       </header>
 
       <div class="workspace">
@@ -364,7 +364,7 @@
               <span class="ico-box"><svg class="ico"><use href="#i-fingerprint"/></svg></span>
               <span class="drop-txt">
                 <span class="drop-title" id="insp-drop-title">Déposer le document</span>
-                <span class="drop-meta" id="insp-drop-meta">PDF, Word, Excel, PowerPoint, .exe… · avec son .p7s s'il en a un</span>
+                <span class="drop-meta" id="insp-drop-meta">PDF, Word, Excel, PowerPoint, .exe, .p7m… · avec son .p7s s'il en a un</span>
               </span>
             </div>
             <span class="hint">Pour un fichier signé à part (.txt, image…), déposez-le en même temps que son .p7s ou .sig</span>

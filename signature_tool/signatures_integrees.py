@@ -12,8 +12,12 @@ publique à une identité. Ce module :
                                       (panneau « Signatures » d'Acrobat / Edge) ;
         * .exe, .dll, .msi, .ps1…  -> signature Authenticode intégrée
                                       (onglet « Signatures numériques » de Windows) ;
-        * tout autre fichier       -> signature CMS/PKCS#7 détachée (.p7s),
-                                      un .txt n'ayant aucun endroit où la ranger ;
+        * Word, Excel, PowerPoint  -> signature XML-DSig intégrée au paquet
+                                      (volet « Signatures » d'Office) ;
+        * tout autre fichier       -> enveloppe CMS/PKCS#7 (.p7m) : un seul
+                                      fichier contenant le document ET sa
+                                      signature, un .txt n'ayant aucun endroit
+                                      où la ranger ;
     - analyse un fichier reçu et liste les signatures qu'il contient ; une
       signature est approuvée si son certificat remonte à l'autorité de la
       plateforme ou à une autorité reconnue du système.
@@ -68,7 +72,7 @@ class ErreurSignature(Exception):
 
 
 def type_fichier(nom: str, donnees: bytes | None = None) -> str:
-    """'pdf', 'authenticode' ou 'autre' (signature détachée .p7s)."""
+    """'pdf', 'authenticode', 'office' ou 'autre' (enveloppe .p7m)."""
     ext = os.path.splitext(nom or "")[1].lower()
     if ext == ".pdf" or (donnees is not None and donnees[:5] == b"%PDF-"):
         return "pdf"
@@ -330,8 +334,8 @@ def signer_pdf(
     return sortie.getvalue()
 
 
-def signer_cms(donnees: bytes, cle: rsa.RSAPrivateKey, cert: x509.Certificate) -> bytes:
-    """Signature CMS/PKCS#7 détachée (contenu du fichier .p7s, DER)."""
+def signer_cms(donnees: bytes, cle: rsa.RSAPrivateKey, cert: x509.Certificate, detache: bool = True) -> bytes:
+    """Signature CMS/PKCS#7 (DER) : détachée (.p7s) ou enveloppant le document (.p7m)."""
     if not donnees:
         raise ErreurSignature(cc.MSG_FICHIER_VIDE)
     from pyhanko.sign.signers.pdf_cms import PdfCMSSignedAttributes
@@ -339,7 +343,7 @@ def signer_cms(donnees: bytes, cle: rsa.RSAPrivateKey, cert: x509.Certificate) -
     signataire = _signataire_pyhanko(cle, cert)
     attributs = PdfCMSSignedAttributes(signing_time=dt.datetime.now(dt.timezone.utc))
     info = asyncio.run(signataire.async_sign_general_data(
-        donnees, "sha256", detached=True, signed_attr_settings=attributs
+        donnees, "sha256", detached=detache, signed_attr_settings=attributs
     ))
     return info.dump()
 
@@ -609,13 +613,23 @@ def signer(
         base, ext = os.path.splitext(nom)
         return {"type": "authenticode", "format": "Authenticode (signature intégrée, reconnue par Windows)",
                 "nom": f"{base}-signe{ext}", "contenu": signer_authenticode(donnees, nom, cle, cert)}
+    elif t == "office":
+        base, ext = os.path.splitext(nom)
+        autres = [autorite.certificat()] if autorite.est_emis_par_autorite(cert) else []
+        try:
+            contenu = office.signer_office(donnees, cle, cert, autres, motif)
+        except office.ErreurOffice as e:
+            raise ErreurSignature(str(e)) from None
+        r = {"type": "office", "format": "Office (signature XML-DSig intégrée au document)",
+             "nom": f"{base}-signe{ext}", "contenu": contenu}
+        fichier_couvert = (r["nom"], contenu)
     else:
-        fmt = "CMS / PKCS#7 détachée"
+        fmt = "CMS / PKCS#7 enveloppante (.p7m : document et signature dans un seul fichier)"
         if t == "authenticode":  # serveur hors Windows : pas d'outil Authenticode
-            fmt += " (la signature intégrée Authenticode nécessite la version Windows locale)"
-        r = {"type": "cms", "format": fmt,
-             "nom": f"{nom}.p7s", "contenu": signer_cms(donnees, cle, cert)}
-        fichier_couvert = (nom, donnees)  # le document lui-même reste inchangé
+            fmt += " — la signature intégrée Authenticode nécessite la version Windows locale"
+        r = {"type": "p7m", "format": fmt,
+             "nom": f"{nom}.p7m", "contenu": signer_cms(donnees, cle, cert, detache=False)}
+        fichier_couvert = (nom, donnees)  # le catalogue Windows couvre le document d'origine
     if catalogue and sys.platform == "win32":
         cat = creer_catalogue(fichier_couvert[1], fichier_couvert[0], cle, cert)
         r["catalogue"] = cat
@@ -808,15 +822,34 @@ def _analyser_authenticode(donnees: bytes, nom: str) -> tuple[list[dict], str | 
     return [entree], None
 
 
-def _analyser_cms(donnees: bytes, p7s: bytes) -> dict:
+def _contenu_enveloppe(octets: bytes) -> bytes | None:
+    """Document contenu dans une enveloppe CMS (.p7m), ou None si la signature est détachée."""
+    from asn1crypto import cms
+
+    try:
+        info = cms.ContentInfo.load(octets)
+        if info["content_type"].native != "signed_data":
+            return None
+        contenu = info["content"]["encap_content_info"]["content"]
+        return None if contenu.native is None else contenu.native
+    except Exception:  # noqa: BLE001 — pas une enveloppe CMS lisible
+        return None
+
+
+def _analyser_cms(donnees: bytes, p7s: bytes, fmt: str = "CMS / PKCS#7 détachée (.p7s)") -> dict:
     from asn1crypto import cms
     from pyhanko.sign.validation import async_validate_detached_cms
 
-    entree = {"format": "CMS / PKCS#7 détachée (.p7s)"}
+    entree = {"format": fmt}
     try:
         info = cms.ContentInfo.load(p7s)
         signed = info["content"]
         _ = signed["signer_infos"][0]
+        if signed["encap_content_info"]["content"].native is not None:
+            # .p7m : on retire le document inclus (passé dans `donnees`) pour le valideur
+            # « détaché » ; la signature porte sur l'empreinte, pas sur l'enveloppe.
+            signed = signed.copy()
+            signed["encap_content_info"] = {"content_type": signed["encap_content_info"]["content_type"].native}
     except Exception:  # noqa: BLE001
         entree.update(statut="invalide", message="Fichier .p7s illisible ou corrompu.")
         return entree
@@ -891,6 +924,18 @@ def analyser(
     }
     if not donnees:
         rapport["remarques"].append("Le fichier est vide.")
+
+    # Enveloppe .p7m : le document et sa signature dans un seul fichier.
+    contenu = _contenu_enveloppe(donnees) if signature is None and _est_p7s(donnees) else None
+    if contenu is not None:
+        nom_doc = _nom_document_signe(nom) or "document"
+        rapport.update(type="p7m", document={
+            "nom": nom_doc, "taille": len(contenu), "sha256": hashlib.sha256(contenu).hexdigest(),
+            "contenu": base64.b64encode(contenu).decode(),
+        })
+        rapport["signatures"].append(_analyser_cms(
+            contenu, donnees, "CMS / PKCS#7 enveloppante (.p7m, document inclus)"))
+        return rapport
 
     # Le fichier déposé est lui-même une signature détachée ?
     if signature is None and nom.lower().endswith((".p7s", ".p7m")) and _est_p7s(donnees):

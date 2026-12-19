@@ -40,9 +40,16 @@ un certificat X.509 (auto-signé, au nom du titulaire, exportable en `.pfx` et `
 |---|---|---|
 | PDF | PAdES, intégrée au PDF | panneau « Signatures » d'Acrobat Reader / Edge |
 | `.exe`, `.dll`, `.msi`, `.ps1`, `.vbs`… | Authenticode, intégrée | Windows : Propriétés › Signatures numériques |
-| tout autre fichier (`.txt`, `.docx`…) | CMS / PKCS#7 détachée (`.p7s`) | à joindre au fichier ; lisible par OpenSSL, etc. |
+| Word, Excel, PowerPoint (`.docx`, `.xlsx`, `.pptx`…) | XML-DSig intégrée au paquet (`_xmlsignatures/`) | Office : Fichier › Informations › Afficher les signatures |
+| tout autre fichier (`.txt`, images…) | CMS / PKCS#7 enveloppante (`.p7m`) | un seul fichier qui contient le document **et** sa signature ; lisible par OpenSSL (`openssl cms -verify`) |
 
-Un fichier texte n'a aucun endroit où ranger une signature, d'où le `.p7s` à côté.
+Un fichier texte n'a aucun endroit où ranger une signature : le `.p7m` l'enveloppe avec
+elle. **Vérifier** et **Inspecter** contrôlent un `.p7m` et proposent d'en extraire le
+document d'origine. Les anciennes signatures détachées (`.p7s`) restent vérifiables.
+
+Office n'affiche la signature comme « valide » que si la racine de l'autorité de la
+plateforme (`/api/autorite.cer`) est installée dans les autorités racines de confiance
+du PC ; sinon il la montre comme signature dont le certificat n'est pas approuvé.
 
 **Onglet « Signatures numériques » de Windows pour TOUS les fichiers (PDF, Word…).**
 Windows ne lit une signature *intégrée* que dans les formats qu'il connaît (exécutables,
@@ -58,7 +65,7 @@ catalogue signé par votre certificat (`SignatureNumerique_<empreinte>.cat`). Le
 clic droit sur le fichier › Propriétés › Signatures numériques › Signatures de catalogue.
 
 - Le catalogue couvre le fichier **exact** : pour un PDF, le PDF signé téléchargé
-  (`…-signe.pdf`) ; pour les autres, le document d'origine, inchangé. Toute modification
+  (`…-signe.pdf`) ; pour les autres, le document d'origine. Toute modification
   fait disparaître la signature de l'onglet.
 - L'installation ne vaut que pour **ce PC** : un destinataire doit installer le `.cat`
   chez lui (`python main.py windows …` ou bouton `.cat`, puis installation).
@@ -142,7 +149,7 @@ python -m signature_tool.autorite revoquer 1a2b3c cle_compromise
 par défaut, celle de production fournie par Vercel. Sans `AUTORITE_CLE`/`AUTORITE_CERT`,
 la création de clé est refusée avec un message explicite. En local, l'autorité est créée
 automatiquement dans `autorite/` (exclu de git, à ne jamais publier). Hors Windows, les
-fichiers `.exe`/`.ps1` reçoivent une signature `.p7s` détachée (Authenticode exige
+fichiers `.exe`/`.ps1` sont enveloppés dans un `.p7m` (Authenticode exige
 Windows), et Vercel limite chaque requête à 4,5 Mo.
 
 ### Interface graphique simple (Tkinter)
@@ -180,7 +187,7 @@ publique, signature falsifiée, clé chiffrée par mot de passe, RSA manuel.
 ```
 signature_tool/crypto_core.py   hachage, clés, signature, vérification
 signature_tool/signatures_integrees.py
-                                certificat X.509, signatures PDF / Authenticode / .p7s, analyse
+                                certificat X.509, signatures PDF / Authenticode / .p7m, analyse
 signature_tool/revocation.py    chaîne de certification, OCSP, CRL
 signature_tool/office.py        signatures intégrées Word / Excel / PowerPoint (XML-DSig)
 signature_tool/autorite.py      autorité de certification de la plateforme, CRL, révocation
