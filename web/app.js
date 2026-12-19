@@ -375,6 +375,7 @@ function majCle() {
   majCle.derniere = c?.empreinte;
   $("#side-empty").hidden = !!c;
   $("#side-filled").hidden = !c;
+  $("#side-mini").innerHTML = c ? svgCle(c, true) : "";
   if (c) {
     $("#side-fp").textContent = c.cert ? c.cert.titulaire : court(c.empreinte);
     $("#side-fp").classList.toggle("is-name", !!c.cert);
@@ -659,8 +660,8 @@ function brancherSigner() {
       $("#s-cat-install").disabled = false;
       $("#s-cat-install .lbl").textContent = "Afficher dans Windows";
       $("#s-cat-meta").textContent = r.type === "p7m"
-        ? `Catalogue signé couvrant ${s.fichier.name} : à installer sur ce PC (droits administrateur)`
-        : `Catalogue signé couvrant ${r.nom} : à installer sur ce PC (droits administrateur)`;
+        ? `Propriétés › Signatures numériques de ${s.fichier.name}, après installation du catalogue sur ce PC (droits administrateur)`
+        : `Propriétés › Signatures numériques de ${r.nom}, après installation du catalogue sur ce PC (droits administrateur)`;
       balayage("#s-grid", false);
       poser($("#s-paraphe"));
       setTimeout(() => { if (jeton === s.jeton) poser($("#s-seal")); }, reduit ? 0 : 1100);
@@ -1166,9 +1167,77 @@ function badgeCle(x, active) {
   return [ETAT_CERT[e] || (x.cert ? "non reconnu" : "sans certificat"), e === "plateforme" || e === "reconnu" ? "ok" : e === "revoque" ? "err" : "warn"];
 }
 
+/* Clé ancienne dessinée à partir de l'empreinte : panneton, gardes et colliers
+   (1 pour 2048 bits, 2 pour 3072, 3 pour 4096) sont propres à chaque clé. Laiton = clé
+   privée, acier = clé publique seule. */
+function esc(t) {
+  return String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function empreinteCle(c) { return (c.cert?.empreinte_sha256 || c.empreinte || "").toLowerCase(); }
+svgCle.n = 0;
+function svgCle(c, mini = false) {
+  const hex = (empreinteCle(c).replace(/[^0-9a-f]/g, "") || "0").padEnd(16, "0");
+  const d = (i) => parseInt(hex[i], 16);
+  const metal = c.privee ? "laiton" : "acier";
+  const id = `cle${++svgCle.n}`;
+  const colliers = { 2048: 1, 3072: 2, 4096: 3 }[c.taille] || 2;
+
+  // panneton : 5 dents entre x=470 et 516, sous la tige
+  const x0 = 470, larg = 46 / 5;
+  let dents = `M${x0} 104`;
+  for (let i = 0; i < 5; i++) {
+    const bas = 168 - Math.round((d(i) / 15) * 30);
+    dents += ` L${(x0 + i * larg).toFixed(1)} ${bas} L${(x0 + (i + 1) * larg).toFixed(1)} ${bas}`;
+  }
+  dents += " L516 104 Z";
+  const gardes = [5, 6].map((k, j) => {
+    const w = 10 + d(k), y = 118 + j * 20 + (d(k) % 4) * 2;
+    return `<rect x="${516 - w}" y="${y}" width="${w + 2}" height="5" fill="#000"/>`;
+  }).join("");
+  const col = Array.from({ length: colliers }, (_, i) =>
+    `<rect x="${166 + i * 21}" y="82" width="13" height="36" rx="5" fill="url(#${metal}-h)"/>`).join("");
+  const gravure = mini ? "" :
+    `<text class="cle-gravure" x="262" y="103.6">${hex.slice(0, 4).toUpperCase()} ${hex.slice(4, 8).toUpperCase()}</text>`;
+  const nom = c.cert?.titulaire || "clé publique";
+
+  return `<svg class="cle-svg" viewBox="0 0 600 200" role="img" aria-label="Clé RSA ${c.taille} de ${esc(nom)}">
+    <defs>
+      <mask id="${id}-m" maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="200">
+        <rect width="600" height="200" fill="#fff"/>${gardes}
+      </mask>
+      <clipPath id="${id}-c"><rect x="140" y="91" width="380" height="18" rx="9"/></clipPath>
+    </defs>
+    ${mini ? "" : '<ellipse class="cle-ombre" cx="290" cy="184" rx="236" ry="7"/>'}
+    <g class="cle-corps">
+      <g class="cle-metal" filter="url(#patine)">
+        <rect x="140" y="91" width="380" height="18" rx="9" fill="url(#${metal}-h)"/>
+        <path d="${dents}" fill="url(#${metal}-h)" mask="url(#${id}-m)"/>
+        ${col}
+        <g fill="none" stroke="url(#${metal}-h)" stroke-width="${mini ? 12 : 10}">
+          <path d="M0,30 C-40,0 -40,-35 -20,-40 C-8,-43 0,-35 0,-25 C0,-35 8,-43 20,-40 C40,-35 40,0 0,30 Z"
+                transform="translate(95 100) rotate(-90) scale(1.6)" stroke-width="${mini ? 7.5 : 6.2}" stroke-linejoin="round"/>
+          <circle cx="30" cy="100" r="16"/>
+          <circle cx="90" cy="100" r="17"/>
+        </g>
+      </g>
+      ${gravure}
+      ${mini ? "" : `<g clip-path="url(#${id}-c)"><rect class="cle-reflet" x="60" y="88" width="70" height="24" fill="url(#reflet-g)"/></g>`}
+    </g>
+    ${mini ? "" : `<g class="cle-serrure" aria-hidden="true">
+      <rect x="496" y="34" width="70" height="140" rx="35" fill="url(#laiton-h)" filter="url(#patine)"/>
+      <rect x="502" y="40" width="58" height="128" rx="29" fill="none" stroke="#3a2708" stroke-opacity=".45"/>
+      <circle cx="531" cy="98" r="9.5" fill="#120c03"/><path d="M526 102 L523 132 L539 132 L536 102 Z" fill="#120c03"/>
+      <circle cx="531" cy="56" r="2.8" fill="#3a2708" opacity=".6"/><circle cx="531" cy="152" r="2.8" fill="#3a2708" opacity=".6"/>
+    </g>`}
+  </svg>`;
+}
+
 function carteCle(x) {
   const active = etat.cle?.empreinte === x.empreinte;
-  const carte = elem("article", `tr-card${active ? " is-active" : ""}`);
+  const carte = elem("article", `tr-card${active ? " is-active" : ""}${x.privee ? "" : " is-publique"}`);
+  carte.dataset.empreinte = x.empreinte;
+  const visuel = elem("div", "tr-cle");
+  visuel.innerHTML = svgCle(x);
   const tete = elem("div", "tr-head");
   const titre = elem("div", "tr-titre");
   titre.append(elem("h3", "", x.cert?.titulaire || "Clé RSA"), elem("p", "tr-fp mono", court(x.cert?.empreinte_sha256 || x.empreinte)));
@@ -1238,7 +1307,7 @@ function carteCle(x) {
     rendreTrousseau();
   });
 
-  carte.append(tete, dl, actions, verrou);
+  carte.append(visuel, tete, dl, actions, verrou);
   return carte;
 }
 
@@ -1249,6 +1318,10 @@ function activerCle(x, mdp) {
   majCle();
   rafraichirFeuille($("#k-grid"));
   void remplirFeuilleCle();
+  rendreTrousseau();
+  // la clé choisie entre dans la serrure et tourne
+  const carte = [...$$(".tr-card")].find((el) => el.dataset.empreinte === x.empreinte);
+  if (carte) { carte.classList.add("is-engage"); onde(carte); setTimeout(() => carte.classList.remove("is-engage"), 1300); }
   statut($("#tr-status"), "ok", `${x.cert?.titulaire || "Clé"} est la clé active : elle signera vos documents`);
 }
 

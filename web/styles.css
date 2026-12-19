@@ -268,14 +268,20 @@ kbd {
 .files { display: flex; flex-direction: column; gap: 8px; }
 .file-row {
   display: flex; align-items: center; gap: 10px;
-  height: 52px; padding: 0 10px 0 14px;
+  min-height: 52px; padding: 8px 10px 8px 14px;
   border-radius: 10px; border: 1px solid var(--line);
   background: var(--deep);
 }
 .file-row > .ico { color: var(--t2); --duo: var(--accent); --duo-a: .4; }
 .fr-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .file-row .name { font: 400 13px/18px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-row .meta { font-size: 12px; line-height: 16px; color: var(--t3); }
+.file-row .meta { font-size: 12px; line-height: 16px; color: var(--t3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-row.is-stack { flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 12px 12px 12px 14px; }
+.file-row.is-stack > .ico { margin-top: 1px; }
+.file-row.is-stack .fr-body { flex: 1 1 0; }
+.file-row.is-stack .meta { white-space: normal; overflow: visible; }
+.file-row.is-stack .name { font: 500 13px/18px var(--sans); }
+.fr-actions { display: flex; flex-wrap: wrap; gap: 8px; flex-basis: 100%; padding-left: 28px; }
 
 .divider { display: flex; align-items: center; gap: 12px; color: var(--t3); font-size: 12px; }
 .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
@@ -615,7 +621,7 @@ kbd {
   .main { padding: 24px 16px; }
   .page-head h1 { font-size: 24px; line-height: 32px; }
   .stage { padding: 32px 12px; min-height: 0; }
-  .sheet { padding: 28px 24px 72px; min-height: 520px; }
+  .sheet { padding: 28px 24px 156px; min-height: 520px; }
   .sheet-title { font-size: 26px; line-height: 32px; }
   .sheet-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hash { grid-template-columns: repeat(2, max-content); }
@@ -891,4 +897,70 @@ kbd {
   .nav { width: 100%; overflow-x: auto; scrollbar-width: none; }
   .nav-item { flex: none; }
   .tr-card { padding: 16px; }
+}
+
+/* --- clé ancienne de chaque carte */
+.tr-cle { margin: -4px -6px 0; padding: 8px 0 4px; }
+.cle-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.cle-ombre { fill: rgba(0, 0, 0, .7); filter: url(#ombre-cle); transition: transform 400ms var(--ease), opacity 400ms var(--ease); transform-box: fill-box; transform-origin: center; }
+.cle-corps {
+  transform-box: view-box; transform-origin: 300px 100px;
+  transition: transform 600ms var(--ease);
+}
+.cle-metal { transition: opacity 400ms var(--ease); }
+.cle-gravure {
+  font: 600 8.5px var(--mono); letter-spacing: 2.4px;
+  fill: #2a1c05; fill-opacity: .62;
+  paint-order: stroke; stroke: rgba(255, 240, 200, .35); stroke-width: .6px;
+}
+.tr-card.is-publique .cle-gravure { fill: #1f2328; stroke: rgba(255, 255, 255, .4); }
+.cle-reflet { opacity: 0; transform: translateX(0); }
+
+/* au repos : patine ancienne, un peu sourde */
+.tr-card:not(.is-active) .cle-metal { opacity: .82; }
+.tr-card:not(.is-active) .cle-svg { filter: saturate(.8) brightness(.92); }
+
+/* survol : la clé se soulève et un reflet court sur la tige */
+@media (hover: hover) and (pointer: fine) {
+  .tr-card:not(.is-active):hover .cle-corps { transform: translateY(-4px) rotate(-.6deg); }
+  .tr-card:not(.is-active):hover .cle-ombre { transform: scale(.94); opacity: .7; }
+  .tr-card:hover .cle-reflet { animation: reflet-tige 900ms var(--ease); }
+}
+
+/* clé active : polie, engagée dans la serrure */
+.cle-serrure { opacity: 0; transform: translateX(14px); transition: opacity 400ms var(--ease), transform 400ms var(--ease); }
+.tr-card.is-active .cle-serrure { opacity: 1; transform: none; }
+.tr-card.is-active .cle-corps { transform: translateX(34px); }
+.tr-card.is-active .cle-metal { filter: url(#patine-poli); }
+.tr-card.is-active .cle-svg { filter: drop-shadow(0 0 18px rgba(201, 164, 92, .18)); }
+.tr-card.is-active.is-publique .cle-svg { filter: drop-shadow(0 0 18px rgba(180, 196, 214, .16)); }
+
+/* entrée dans la serrure : elle glisse, tourne, puis le reflet passe */
+.tr-card.is-engage .cle-corps { animation: engager 1100ms var(--ease) both; }
+.tr-card.is-engage .cle-serrure { animation: serrure 1100ms var(--ease) both; }
+.tr-card.is-engage .cle-reflet { animation: reflet-tige 900ms 900ms var(--ease) both; }
+@keyframes engager {
+  0%   { transform: translateX(-24px); }
+  42%  { transform: translateX(34px); }
+  58%  { transform: translateX(34px) scaleY(.14); }
+  74%  { transform: translateX(34px) scaleY(1); }
+  86%  { transform: translateX(34px) scaleY(.82); }
+  100% { transform: translateX(34px); }
+}
+@keyframes serrure {
+  0%, 40% { opacity: 1; transform: none; }
+  60%     { transform: translateX(2px); }
+  100%    { transform: none; }
+}
+@keyframes reflet-tige {
+  from { opacity: 1; transform: translateX(0); }
+  to   { opacity: 0; transform: translateX(400px); }
+}
+
+.side-mini { display: block; width: 92px; height: 31px; margin: 0 0 8px -4px; transition: transform 300ms var(--ease); }
+.side-mini svg { width: 100%; height: 100%; display: block; overflow: visible; }
+@media (hover: hover) and (pointer: fine) { .side-card:hover .side-mini { transform: translateX(3px) rotate(-2deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .tr-card.is-engage .cle-corps, .tr-card.is-engage .cle-serrure, .tr-card.is-engage .cle-reflet, .tr-card:hover .cle-reflet { animation: none; }
+  .cle-corps, .cle-serrure, .side-mini { transition: none; }
 }
