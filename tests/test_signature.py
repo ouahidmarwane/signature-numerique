@@ -763,3 +763,29 @@ class TestAutorite(unittest.TestCase):
         self.assertFalse(ws.origine_autorisee({**base, "Content-Type": "text/plain"}, None))
         statut, r = ws.traiter("/api/trust", base, lambda n: b"{}", None)
         self.assertEqual(statut, 404)
+
+
+class TestVercel(unittest.TestCase):
+    """Fonction hébergée : route transmise par ?route=, fichiers de web/ seulement."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        racine = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        spec = importlib.util.spec_from_file_location("api_index", os.path.join(racine, "api", "index.py"))
+        cls.idx = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.idx)
+
+    def test_route(self):
+        c = self.idx.chemin_demande
+        self.assertEqual(c("/api/index?route=api/sign"), "/api/sign")
+        self.assertEqual(c("/api/index?route="), "/")
+        self.assertEqual(c("/api/autorite"), "/api/autorite")
+
+    def test_fichiers_web(self):
+        f = self.idx.fichier_web
+        self.assertIn(b"<html", f("/")[0].lower())
+        self.assertTrue(f("/app.js")[1].startswith("text/javascript"))
+        self.assertIsNone(f("/../web_server.py"))
+        self.assertIsNone(f("/../autorite/cle.pem"))
+        self.assertIsNone(f("/inexistant.js"))
