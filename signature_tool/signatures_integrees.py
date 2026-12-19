@@ -259,7 +259,8 @@ def approuver(cert: x509.Certificate) -> bool:
 def retirer_confiance(cert: x509.Certificate) -> None:
     if sys.platform != "win32":
         raise ErreurSignature("Disponible uniquement sous Windows.")
-    empreinte = cert.fingerprint(hashes.SHA1()).hex()
+    # Empreinte SHA-1 : c'est l'identifiant Windows du certificat, pas un usage de sécurité.
+    empreinte = hashlib.sha1(certificat_en_der(cert), usedforsecurity=False).hexdigest()
     _certutil("-delstore", "TrustedPublisher", empreinte)
     _certutil("-delstore", "Root", empreinte)
     revocation.vider_cache_magasins()
