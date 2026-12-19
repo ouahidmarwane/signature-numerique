@@ -292,7 +292,7 @@ function brancherLampe(stage) {
 }
 
 /* ------------------------------------------------------------------ navigation */
-const VUES = ["cles", "signer", "verifier", "inspecter"];
+const VUES = ["cles", "signer", "verifier", "inspecter", "trousseau"];
 function aller(vue, instantane = false) {
   if (!VUES.includes(vue)) vue = "cles";
   $$(".nav-item").forEach((b) => {
@@ -397,6 +397,7 @@ function majCle() {
   majConfiance();
   majKeyslotVerif();
   majBoutons();
+  rendreTrousseau();
 }
 
 const ETAT_CERT = { plateforme: "certifié", reconnu: "certifié", auto_signe: "auto-signé", revoque: "révoqué", inconnu: "non reconnu" };
@@ -509,6 +510,7 @@ function brancherCles() {
     try {
       const r = await api("keygen", { taille, mdp, nom });
       etat.cle = cleDepuisReponse(r, mdp, "Générée");
+      enregistrerCle(etat.cle);
       afficherFichiersCle();
       majCle();
       rafraichirFeuille($("#k-grid"));
@@ -541,6 +543,7 @@ function brancherCles() {
     try {
       const r = await api("certifier", { cle_privee: c.privee, mdp: c.mdp || "", nom: c.cert?.titulaire || "" });
       Object.assign(c, { certificat: r.certificat, cert: r.cert, pfx: r.pfx, approuve: r.approuve, confiance: r.confiance });
+      enregistrerCle(c);
       majCle();
       afficherFichiersCle();
       await remplirFeuilleCle();
@@ -562,6 +565,7 @@ function brancherCles() {
       const mdp = $("#k-mdp").value;
       const r = await api("inspect-key", { fichier: await lireBase64(f), nom: f.name, mdp, titulaire: $("#k-nom").value.trim() });
       etat.cle = cleDepuisReponse(r, mdp, "Importée");
+      enregistrerCle(etat.cle);
       afficherFichiersCle();
       majCle();
       rafraichirFeuille($("#k-grid"));
@@ -1129,6 +1133,141 @@ function brancherInspecter() {
   });
 }
 
+/* ------------------------------------------------------------------ vue Trousseau */
+/* Trousseau dans localStorage : il survit à la fermeture du navigateur. Le mot de passe
+   d'une clé protégée n'y est jamais écrit (la clé reste chiffrée sur le disque). */
+const TROUSSEAU = "signature-numerique.trousseau";
+function lireTrousseau() {
+  try {
+    const t = JSON.parse(localStorage.getItem(TROUSSEAU) || "[]");
+    return Array.isArray(t) ? t.filter((x) => x && x.empreinte && x.publique) : [];
+  } catch { return []; }
+}
+function ecrireTrousseau(t) {
+  try { localStorage.setItem(TROUSSEAU, JSON.stringify(t)); return true; } catch { return false; }
+}
+
+/* Ajoute ou met à jour une clé (même clé publique = même entrée, ex. après certification). */
+function enregistrerCle(c) {
+  if (!c) return;
+  const { mdp, ...sansMdp } = c;
+  const t = lireTrousseau();
+  const i = t.findIndex((x) => x.empreinte === c.empreinte);
+  const entree = { ...sansMdp, enregistree: i >= 0 ? t[i].enregistree : new Date().toISOString() };
+  if (i >= 0) t[i] = entree; else t.unshift(entree);
+  if (!ecrireTrousseau(t)) statut($("#k-status"), "warn", "Clé utilisable, mais le navigateur refuse de l'enregistrer dans le trousseau");
+  rendreTrousseau();
+}
+
+function badgeCle(x, active) {
+  if (active) return ["Active", "ok"];
+  if (!x.privee) return ["Publique seule", ""];
+  const e = x.confiance?.etat;
+  return [ETAT_CERT[e] || (x.cert ? "non reconnu" : "sans certificat"), e === "plateforme" || e === "reconnu" ? "ok" : e === "revoque" ? "err" : "warn"];
+}
+
+function carteCle(x) {
+  const active = etat.cle?.empreinte === x.empreinte;
+  const carte = elem("article", `tr-card${active ? " is-active" : ""}`);
+  const tete = elem("div", "tr-head");
+  const titre = elem("div", "tr-titre");
+  titre.append(elem("h3", "", x.cert?.titulaire || "Clé RSA"), elem("p", "tr-fp mono", court(x.cert?.empreinte_sha256 || x.empreinte)));
+  const [lib, ton] = badgeCle(x, active);
+  tete.append(titre, elem("span", `tr-badge ${ton}`, lib));
+
+  const dl = elem("dl", "tr-meta");
+  const protection = !x.privee ? "Aucune clé privée" : x.chiffree ? "Mot de passe" : "Non protégée";
+  [["Taille", `RSA ${x.taille}`], ["Valide jusqu'au", x.cert ? new Date(x.cert.fin).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" }) : "—"],
+   ["Protection", protection], ["Enregistrée", x.enregistree ? formatDate(x.enregistree) : "—"]].forEach(([t, v]) => {
+    const d = elem("div");
+    d.append(elem("dt", "", t), elem("dd", t === "Protection" && x.privee && !x.chiffree ? "is-warn" : "", v));
+    dl.append(d);
+  });
+
+  const actions = elem("div", "tr-actions");
+  const utiliser = elem("button", `btn btn-sm ${active ? "btn-secondary" : "btn-primary"}`, active ? "Clé active" : "Utiliser");
+  utiliser.type = "button";
+  utiliser.disabled = active;
+  actions.append(utiliser);
+  if (x.pfx) {
+    const pfx = elem("button", "btn btn-secondary btn-sm", ".pfx");
+    pfx.type = "button";
+    pfx.title = "Télécharger la clé et le certificat (.pfx)";
+    pfx.addEventListener("click", () => telecharger(`${nomFichierSur(x.cert?.titulaire)}.pfx`, b64EnOctets(x.pfx), "application/x-pkcs12"));
+    actions.append(pfx);
+  }
+  const suppr = elem("button", "btn-link tr-suppr", "Supprimer");
+  suppr.type = "button";
+  actions.append(suppr);
+
+  // Déverrouillage d'une clé protégée : mot de passe vérifié par le serveur, jamais enregistré.
+  const verrou = elem("form", "tr-verrou");
+  verrou.hidden = true;
+  const champ = Object.assign(elem("input"), { type: "password", placeholder: "Mot de passe de la clé", autocomplete: "current-password" });
+  champ.setAttribute("aria-label", `Mot de passe de la clé de ${x.cert?.titulaire || "ce titulaire"}`);
+  const ok = elem("button", "btn btn-primary btn-sm", "Déverrouiller");
+  verrou.append(champ, ok);
+
+  utiliser.addEventListener("click", () => {
+    if (x.privee && x.chiffree) { verrou.hidden = false; champ.focus(); return; }
+    activerCle(x, "");
+  });
+  verrou.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    ok.disabled = true;
+    try {
+      const fichier = x.pfx || btoa(x.privee);
+      await api("inspect-key", { fichier, nom: x.pfx ? "cle.pfx" : "cle.pem", mdp: champ.value, titulaire: x.cert?.titulaire || "" });
+      activerCle(x, champ.value);
+    } catch {
+      statut($("#tr-status"), "err", "Mot de passe incorrect : la clé reste verrouillée");
+      champ.select();
+    } finally {
+      ok.disabled = false;
+    }
+  });
+  suppr.addEventListener("click", () => {
+    if (!suppr.classList.contains("is-confirm")) {
+      suppr.classList.add("is-confirm");
+      suppr.textContent = "Confirmer la suppression";
+      setTimeout(() => { suppr.classList.remove("is-confirm"); suppr.textContent = "Supprimer"; }, 4000);
+      return;
+    }
+    ecrireTrousseau(lireTrousseau().filter((y) => y.empreinte !== x.empreinte));
+    statut($("#tr-status"), "", `Clé de ${x.cert?.titulaire || "ce titulaire"} retirée du trousseau${active ? " (elle reste active jusqu'à la fermeture de l'onglet)" : ""}`);
+    rendreTrousseau();
+  });
+
+  carte.append(tete, dl, actions, verrou);
+  return carte;
+}
+
+function activerCle(x, mdp) {
+  const { enregistree, ...cle } = x;
+  etat.cle = { ...cle, mdp };
+  afficherFichiersCle();
+  majCle();
+  rafraichirFeuille($("#k-grid"));
+  void remplirFeuilleCle();
+  statut($("#tr-status"), "ok", `${x.cert?.titulaire || "Clé"} est la clé active : elle signera vos documents`);
+}
+
+function rendreTrousseau() {
+  const t = lireTrousseau(), liste = $("#tr-list");
+  liste.textContent = "";
+  t.forEach((x) => liste.append(carteCle(x)));
+  $("#tr-vide").hidden = t.length > 0;
+  $("#tr-count").hidden = !t.length;
+  $("#tr-count").textContent = String(t.length);
+}
+
+function brancherTrousseau() {
+  $("#tr-aller").addEventListener("click", () => aller("cles"));
+  // Un autre onglet a modifié le trousseau.
+  window.addEventListener("storage", (e) => { if (e.key === TROUSSEAU) rendreTrousseau(); });
+  rendreTrousseau();
+}
+
 /* ------------------------------------------------------------------ démarrage */
 function demarrer() {
   ["#k-grid", "#s-grid", "#v-grid-a", "#v-grid-b"].forEach((s) => construireGrille($(s)));
@@ -1138,7 +1277,7 @@ function demarrer() {
   document.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.target.closest("input, textarea, select")) return;
-    const i = ["1", "2", "3", "4"].indexOf(e.key);
+    const i = ["1", "2", "3", "4", "5"].indexOf(e.key);
     if (i >= 0) aller(VUES[i], true); // raccourci clavier : changement immédiat, sans animation
   });
 
@@ -1151,9 +1290,10 @@ function demarrer() {
   brancherSigner();
   brancherVerifier();
   brancherInspecter();
+  brancherTrousseau();
   etat.cle = cleMemorisee();
   majCle();
-  if (etat.cle) { afficherFichiersCle(); void remplirFeuilleCle(); }
+  if (etat.cle) { afficherFichiersCle(); void remplirFeuilleCle(); enregistrerCle(etat.cle); }
   aller(location.hash.slice(1) || "cles");
 }
 

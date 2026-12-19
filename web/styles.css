@@ -604,7 +604,7 @@ kbd {
 }
 
 @media (max-width: 760px) {
-  .shell { grid-template-columns: minmax(0, 1fr); }
+  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .sidebar {
     position: static; height: auto; flex-direction: row; flex-wrap: wrap;
     align-items: center; gap: 12px; padding: 12px 16px;
@@ -711,4 +711,184 @@ kbd {
 @media (max-width: 760px) {
   .insp-doc { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .insp-card { padding: 16px; }
+}
+
+/* ==========================================================================
+   Matière : verre liquide
+   Les surfaces flottent au-dessus du champ chiffré (fond.js), qui reste
+   lisible à travers, flouté. Le poids du verre suit la hiérarchie :
+   barre latérale lourde et sombre ; cartes plus épaisses (flou + ombre) ;
+   éléments internes en creux, sans flou, pour ne jamais empiler deux verres.
+   ========================================================================== */
+:root {
+  --verre: rgba(30, 30, 33, .46);
+  --verre-lourd: rgba(13, 13, 14, .62);
+  --verre-flou: blur(22px) saturate(165%);
+  --verre-reflet: radial-gradient(130% 70% at 0% 0%, rgba(255, 255, 255, .075), transparent 58%);
+  --verre-rebord: linear-gradient(155deg, rgba(255, 255, 255, .22), rgba(255, 255, 255, .05) 30%,
+                  rgba(255, 255, 255, .025) 70%, rgba(201, 164, 92, .26));
+  --verre-ombre: inset 0 1px 0 rgba(255, 255, 255, .07), 0 2px 6px rgba(0, 0, 0, .22), 0 28px 56px -28px rgba(0, 0, 0, .75);
+  --creux: rgba(0, 0, 0, .26);
+  --creux-bord: rgba(255, 255, 255, .06);
+}
+
+.sidebar {
+  background: var(--verre-lourd);
+  -webkit-backdrop-filter: blur(28px) saturate(140%);
+  backdrop-filter: blur(28px) saturate(140%);
+  border-right-color: rgba(255, 255, 255, .07);
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, .02);
+}
+
+.panel, .insp-card, .tr-card, .tr-vide {
+  position: relative;
+  background: var(--verre-reflet), var(--verre);
+  -webkit-backdrop-filter: var(--verre-flou);
+  backdrop-filter: var(--verre-flou);
+  border-color: transparent;
+  box-shadow: var(--verre-ombre);
+}
+/* Rebord : la lumière accroche l'arête en haut à gauche et le laiton en bas à droite. */
+.panel::after, .insp-card::after, .tr-card::after, .tr-vide::after {
+  content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 1px; pointer-events: none;
+  background: var(--verre-rebord);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.stage {
+  background: rgba(10, 10, 11, .42);
+  -webkit-backdrop-filter: blur(26px) saturate(150%);
+  backdrop-filter: blur(26px) saturate(150%);
+  border-color: rgba(255, 255, 255, .07);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 32px 64px -32px rgba(0, 0, 0, .8);
+}
+
+/* Éléments posés sur le verre : en creux, opaques, sans second flou. */
+.keyslot, .file-row, .seg, .ic-rev, .side-card {
+  background: var(--creux);
+  border-color: var(--creux-bord);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .3);
+}
+.file-row:hover { background: rgba(0, 0, 0, .34); }
+.input { background: rgba(0, 0, 0, .22); border-color: var(--creux-bord); }
+
+/* Commandes : verre clair, il attire l'œil sur ce qui se clique. */
+.btn-secondary {
+  background: rgba(255, 255, 255, .06);
+  border-color: rgba(255, 255, 255, .1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
+}
+.btn-secondary:hover:not([disabled]) { background: rgba(255, 255, 255, .1); border-color: rgba(255, 255, 255, .16); }
+.nav-item[aria-current="page"] {
+  background: rgba(255, 255, 255, .07);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .09), 0 0 0 1px rgba(255, 255, 255, .07);
+}
+
+/* Fiche d'inspection : le statut teinte tout le rebord, plus de barre sur le côté. */
+.insp-card { box-shadow: var(--verre-ombre); }
+.insp-card::after {
+  background: linear-gradient(155deg, color-mix(in srgb, var(--ton) 70%, transparent), rgba(255, 255, 255, .05) 34%,
+              rgba(255, 255, 255, .025) 70%, color-mix(in srgb, var(--ton) 30%, transparent));
+}
+
+/* Le verre se matérialise : flou et échelle arrivent ensemble. */
+@keyframes materialiser {
+  from { opacity: 0; transform: translateY(6px) scale(.985); -webkit-backdrop-filter: blur(0) saturate(100%); backdrop-filter: blur(0) saturate(100%); }
+}
+.view.is-enter .panel, .view.is-enter .tr-card { animation: materialiser 360ms var(--ease) both; }
+.view.is-enter .tr-card:nth-child(2) { animation-delay: 50ms; }
+.view.is-enter .tr-card:nth-child(n + 3) { animation-delay: 90ms; }
+
+/* Navigateur sans backdrop-filter, transparence réduite ou contraste renforcé : surfaces pleines. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .sidebar { background: #0f0f10; }
+  .panel, .insp-card, .tr-card, .tr-vide { background: var(--card); }
+  .stage { background: rgba(12, 12, 13, .92); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .sidebar, .panel, .insp-card, .tr-card, .tr-vide, .stage {
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+  }
+  .sidebar { background: #0f0f10; }
+  .panel, .insp-card, .tr-card, .tr-vide { background: var(--card); }
+  .stage { background: #0e0e0f; }
+}
+@media (prefers-contrast: more) {
+  .panel, .insp-card, .tr-card, .tr-vide { background: var(--card); border-color: var(--line-2); }
+  .panel::after, .insp-card::after, .tr-card::after, .tr-vide::after { background: rgba(255, 255, 255, .3); }
+}
+
+/* ==========================================================================
+   Vue Trousseau
+   ========================================================================== */
+.nav-label-sep { margin-top: 16px; }
+.nav-item > .nav-count { flex: none; }
+/* Un nom se coupe entre les mots ; seule une empreinte se coupe n'importe où. */
+.side-fp.is-name { word-break: normal; overflow-wrap: anywhere; }
+.nav-count {
+  flex: none; min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px;
+  display: inline-grid; place-items: center;
+  font: 500 11px/1 var(--mono); color: var(--t2);
+  background: rgba(255, 255, 255, .07);
+}
+
+#tr-status { margin-bottom: 16px; }
+.tr-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 16px; }
+
+.tr-card {
+  display: flex; flex-direction: column; gap: 16px;
+  padding: 20px; border-radius: 16px; border: 1px solid transparent;
+  transition: box-shadow 200ms var(--ease);
+}
+.tr-card.is-active::after {
+  background: linear-gradient(155deg, rgba(201, 164, 92, .75), rgba(201, 164, 92, .12) 40%, rgba(255, 255, 255, .03) 70%, rgba(201, 164, 92, .4));
+}
+.tr-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.tr-titre { min-width: 0; }
+.tr-titre h3 { margin: 0; font: 500 20px/26px var(--serif); overflow-wrap: anywhere; }
+.tr-fp { margin: 4px 0 0; color: var(--t2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tr-badge {
+  flex: none; padding: 3px 10px; border-radius: 999px;
+  font: 500 11px/18px var(--mono); text-transform: uppercase; letter-spacing: .03em;
+  color: var(--t2); border: 1px solid var(--line-2); background: rgba(255, 255, 255, .04);
+}
+.tr-badge.ok { color: var(--pos); border-color: rgba(76, 195, 138, .4); background: rgba(76, 195, 138, .1); }
+.tr-badge.warn { color: #f0d08a; border-color: rgba(224, 169, 59, .4); background: rgba(224, 169, 59, .1); }
+.tr-badge.err { color: #f2a7a9; border-color: rgba(229, 72, 77, .45); background: rgba(229, 72, 77, .1); }
+.tr-card.is-active .tr-badge { color: var(--accent); border-color: rgba(201, 164, 92, .5); background: rgba(201, 164, 92, .12); }
+
+.tr-meta {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; margin: 0;
+  padding: 14px 16px; border-radius: 12px; background: var(--creux); border: 1px solid var(--creux-bord);
+}
+.tr-meta dt { font-size: 12px; line-height: 16px; color: var(--t3); }
+.tr-meta dd { margin: 2px 0 0; font-size: 13px; line-height: 18px; color: var(--t1); overflow-wrap: anywhere; }
+.tr-meta dd.is-warn { color: #f0d08a; }
+
+.tr-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tr-suppr { margin-left: auto; }
+.tr-suppr.is-confirm { color: #f2a7a9; text-decoration-color: rgba(242, 167, 169, .5); }
+.tr-verrou { display: flex; gap: 8px; }
+.tr-verrou input {
+  flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid var(--creux-bord); background: rgba(0, 0, 0, .22); color: var(--t1);
+}
+.tr-verrou input:focus { outline: none; border-color: rgba(201, 164, 92, .6); box-shadow: 0 0 0 3px rgba(201, 164, 92, .16); }
+
+.tr-vide {
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  padding: 20px 24px; border-radius: 16px; border: 1px solid transparent; max-width: 720px;
+}
+.tr-vide > .ico { width: 28px; height: 28px; color: var(--t3); --duo: var(--accent); --duo-a: .35; }
+.tr-vide > div { flex: 1; min-width: 200px; }
+.tr-vide-titre { margin: 0 0 2px; font-weight: 500; }
+
+@media (max-width: 760px) {
+  .nav-label-sep, .nav-count { display: none; }
+  /* Cinq entrées : la rangée défile au doigt plutôt que de déborder de l'écran. */
+  .nav { width: 100%; overflow-x: auto; scrollbar-width: none; }
+  .nav-item { flex: none; }
+  .tr-card { padding: 16px; }
 }
