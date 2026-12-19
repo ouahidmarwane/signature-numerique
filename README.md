@@ -49,7 +49,8 @@ dans l'onglet de Windows, d'où le `.p7s` à côté.
 contrôlées (signataire, date, intégrité, confiance), ou celles du `.p7s` / `.sig` fourni.
 
 **Autorité de certification et révocation.** Pour chaque signature, la chaîne de
-certificats est reconstruite jusqu'à une autorité racine (CA) du magasin Windows, en
+certificats est reconstruite jusqu'à une autorité racine (CA) reconnue : autorité de la
+plateforme, magasin Windows (ou bundle du système sur un serveur Linux), en
 téléchargeant si besoin les autorités intermédiaires (extension *Authority Information
 Access*). Chaque certificat de la chaîne est ensuite contrôlé en ligne :
 **OCSP** d'abord (réponse signée par l'autorité, vérifiée), puis la **CRL** (liste de
@@ -65,17 +66,53 @@ révocation signée) si OCSP ne répond pas. Résultat affiché :
 Les adresses OCSP/CRL viennent du fichier reçu : seules les adresses Internet en http(s)
 sont contactées, jamais le réseau local.
 
-**Confiance.** Un certificat auto-signé est inconnu de Windows : ses signatures sont
-mathématiquement valides mais « non approuvées ». Le bouton **Faire confiance** (étape Clés)
-l'ajoute aux certificats de confiance du compte Windows (Windows demande confirmation) ;
-**Retirer** l'enlève. Le certificat est limité à la signature (pas d'autorité de
-certification, pas d'authentification de serveur). Acrobat Reader utilise son propre
-magasin de confiance : il faut l'y ajouter à part, ou activer l'intégration Windows dans
-ses préférences. Le document est présenté comme une feuille
+**Confiance : l'autorité de la plateforme.** On n'approuve plus chaque certificat un par
+un (l'ancien bouton « Faire confiance » ajoutait n'importe quel certificat auto-signé au
+magasin Windows, et ne pouvait pas fonctionner une fois le site hébergé). La plateforme a
+désormais **une** autorité de certification :
+
+- à l'étape Clés, le certificat du titulaire est **émis et signé par l'autorité** ; une clé
+  importée avec un certificat auto-signé peut être **certifiée** (bouton « Faire
+  certifier », qui exige la clé privée : on ne certifie pas la clé de quelqu'un d'autre) ;
+- à la vérification, une signature est « approuvée » si sa chaîne remonte à l'autorité,
+  sans rien installer ; un certificat auto-signé reste « non approuvé » ;
+- l'autorité tient une **liste de révocation** (CRL signée, publiée sur
+  `/api/autorite.crl` et référencée dans chaque certificat) : un certificat révoqué fait
+  passer toutes ses signatures à « Révoqué » ;
+- pour que Windows et Acrobat reconnaissent aussi les signatures hors de la plateforme,
+  l'utilisateur peut installer **une fois** la racine (`/api/autorite.cer`) dans
+  « Autorités de certification racines de confiance ». C'est une démarche volontaire,
+  à faire seulement s'il fait confiance à la plateforme.
+
+L'autorité ne peut émettre que des certificats de signataire (`pathLen=0`, `CA=false`
+pour les titulaires, pas d'authentification de serveur). Limite : la plateforme ne
+vérifie pas l'identité réelle, le nom du certificat est celui déclaré par le titulaire.
+
+Le document est présenté comme une feuille
 éclairée par une lampe qui suit la souris ; l'empreinte SHA-256 s'affiche en grille de
 64 caractères, un sceau se pose à la signature, et à la vérification les caractères qui
 diffèrent sont surlignés en rouge avec un tampon « Modifié ». Le serveur n'écoute que
 sur 127.0.0.1 : fichiers et clés ne quittent pas l'ordinateur.
+
+### Déploiement (Vercel)
+`vercel.json` sert `web/` et route `/api/*` vers `api/index.py`, qui réutilise la logique
+de `web_server.py`. Le disque d'une fonction n'est pas persistant : l'autorité est fournie
+par variables d'environnement (à définir dans *Settings › Environment Variables*, en
+secret) :
+
+```bash
+python -m signature_tool.autorite init        # crée l'autorité dans autorite/ et affiche :
+#   AUTORITE_CLE=…   AUTORITE_CERT=…
+python -m signature_tool.autorite revoquer 1a2b3c cle_compromise
+#   affiche AUTORITE_REVOQUES=… à recopier sur Vercel, puis redéployer
+```
+
+`URL_PUBLIQUE` (facultatif) fixe l'adresse inscrite dans les certificats pour la CRL ;
+par défaut, celle de production fournie par Vercel. Sans `AUTORITE_CLE`/`AUTORITE_CERT`,
+la création de clé est refusée avec un message explicite. En local, l'autorité est créée
+automatiquement dans `autorite/` (exclu de git, à ne jamais publier). Hors Windows, les
+fichiers `.exe`/`.ps1` reçoivent une signature `.p7s` détachée (Authenticode exige
+Windows), et Vercel limite chaque requête à 4,5 Mo.
 
 ### Interface graphique simple (Tkinter)
 ```bash
@@ -114,10 +151,12 @@ signature_tool/crypto_core.py   hachage, clés, signature, vérification
 signature_tool/signatures_integrees.py
                                 certificat X.509, signatures PDF / Authenticode / .p7s, analyse
 signature_tool/revocation.py    chaîne de certification, OCSP, CRL
+signature_tool/autorite.py      autorité de certification de la plateforme, CRL, révocation
 signature_tool/rsa_manuel.py    RSA pédagogique from scratch
 main.py                         ligne de commande
 gui.py                          interface graphique Tkinter
 web_server.py                   serveur local + API JSON de l'interface web
 web/                            interface web (index.html, styles.css, app.js)
+api/index.py, vercel.json       version hébergée (fonction Vercel)
 tests/test_signature.py         tests unitaires
 ```

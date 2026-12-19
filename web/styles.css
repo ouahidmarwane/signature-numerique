@@ -604,3 +604,7 @@ kbd {
   .sheet { transform: rotateZ(-1deg); }
   .sheet.is-scanning::after, .poussiere { display: none; }
 }
+
+/* Lien vers la racine de l'autorité */
+.hint a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.hint a:hover { color: var(--accent-hover); }

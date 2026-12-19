@@ -14,7 +14,7 @@ const TAILLE_MAX = 48 * 1024 * 1024;
 const reduit = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const etat = {
-  cle: null,      // { privee, publique, empreinte, taille, chiffree, mdp, origine, certificat, cert, pfx, approuve }
+  cle: null,      // { privee, publique, empreinte, taille, chiffree, mdp, origine, certificat, cert, pfx, approuve, confiance }
   signer: { fichier: null, b64: null, hash: null, resultat: null, jeton: 0 },
   verifier: { fichier: null, b64: null, hash: null, sig: null, cle: null, jeton: 0 },
 };
@@ -352,14 +352,14 @@ function majCle() {
   if (c) {
     $("#side-fp").textContent = c.cert ? c.cert.titulaire : court(c.empreinte);
     $("#side-fp").classList.toggle("is-name", !!c.cert);
-    $("#side-meta").textContent = `RSA ${c.taille} · ${c.privee ? (c.cert ? (c.approuve ? "approuvé sur ce PC" : "non approuvé") : "privée") : "publique seule"}`;
+    $("#side-meta").textContent = `RSA ${c.taille} · ${c.privee ? (c.cert ? ETAT_CERT[c.confiance?.etat] || "non reconnu" : "privée") : "publique seule"}`;
   }
   marquerEtape("cles", !!c);
 
   if (c && c.privee) {
     rendreKeyslot($("#s-key"), {
       titre: c.cert ? `${c.cert.titulaire} · RSA ${c.taille}` : `RSA ${c.taille} · clé active`,
-      fp: c.cert ? (c.approuve ? "Certificat approuvé sur ce PC" : "Certificat non approuvé sur ce PC") : court(c.empreinte),
+      fp: c.cert ? (c.approuve ? `Certificat émis par ${c.cert.emetteur}` : "Certificat non reconnu : signatures « non approuvées »") : court(c.empreinte),
       actionLabel: "Changer", action: () => aller("cles"),
     });
   } else {
@@ -373,19 +373,26 @@ function majCle() {
   majBoutons();
 }
 
+const ETAT_CERT = { plateforme: "certifié", reconnu: "certifié", auto_signe: "auto-signé", revoque: "révoqué", inconnu: "non reconnu" };
+const TITRE_CERT = {
+  plateforme: "Certifié par l'autorité de la plateforme",
+  reconnu: "Certifié par une autorité reconnue",
+  auto_signe: "Auto-signé : non reconnu",
+  revoque: "Certificat révoqué",
+  inconnu: "Autorité non reconnue",
+};
+
 function majConfiance() {
   const c = etat.cle;
   const champ = $("#k-trust-field");
-  champ.hidden = !(c && c.certificat && c.cert?.auto_signe);
+  champ.hidden = !(c && c.certificat);
   if (champ.hidden) return;
+  const e = c.confiance?.etat || (c.approuve ? "reconnu" : "inconnu");
   $("#k-trust").classList.toggle("is-set", !!c.approuve);
-  $("#k-trust-title").textContent = c.approuve ? "Approuvé sur ce PC" : "Non approuvé sur ce PC";
-  $("#k-trust-sub").textContent = c.approuve
-    ? "Vos signatures apparaissent valides dans Windows"
-    : "Vos signatures apparaîtront « non approuvées »";
-  const b = $("#k-trust-btn");
-  b.textContent = c.approuve ? "Retirer" : "Faire confiance";
-  b.className = c.approuve ? "btn-link" : "btn btn-secondary btn-sm";
+  $("#k-trust-title").textContent = TITRE_CERT[e];
+  $("#k-trust-sub").textContent = c.confiance?.detail || "";
+  // Une clé privée non certifiée peut l'être : la plateforme vérifie qu'on la possède.
+  $("#k-trust-btn").hidden = !(c.privee && (e === "auto_signe" || e === "inconnu"));
 }
 
 function majKeyslotVerif() {
@@ -411,9 +418,10 @@ function majBoutons() {
 function remplirFeuilleCle() {
   const c = etat.cle;
   $("#k-title").textContent = c.cert ? c.cert.titulaire : "Clé publique RSA";
+  const parAutorite = c.confiance?.etat === "plateforme";
   $("#k-sub").textContent = c.origine === "Importée"
-    ? (c.certificatCree ? "Clé importée, certificat auto-signé créé" : "Importé depuis un fichier")
-    : `Certificat auto-signé créé le ${formatDate(new Date().toISOString())}`;
+    ? (c.certificatCree ? "Clé importée, certificat émis par l'autorité" : "Importé depuis un fichier")
+    : `Certificat ${parAutorite ? "émis par l'autorité de la plateforme" : "créé"} le ${formatDate(new Date().toISOString())}`;
   $("#k-taille").textContent = `${c.taille} bits`;
   $("#k-exp").textContent = c.cert
     ? new Date(c.cert.fin).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" })
@@ -431,7 +439,7 @@ function cleDepuisReponse(r, mdp, origine) {
     privee: r.type === "publique" ? null : r.cle_privee, publique: r.cle_publique,
     empreinte: r.empreinte, taille: r.taille, exposant: r.exposant, chiffree: r.chiffree, mdp, origine,
     certificat: r.certificat || null, cert: r.cert || null, pfx: r.pfx || null,
-    approuve: !!r.approuve, certificatCree: !!r.certificat_cree,
+    approuve: !!r.approuve, confiance: r.confiance || null, certificatCree: !!r.certificat_cree,
   };
 }
 
@@ -498,19 +506,16 @@ function brancherCles() {
 
   $("#k-trust-btn").addEventListener("click", async () => {
     const c = etat.cle, b = $("#k-trust-btn");
-    if (!c?.certificat) return;
-    const ajouter = !c.approuve;
+    if (!c?.privee) return;
     b.disabled = true;
-    statut($("#k-status"), "warn", ajouter
-      ? "Confirmez l'ajout dans la fenêtre de Windows (elle peut s'ouvrir derrière le navigateur)"
-      : "Retrait du certificat…");
+    statut($("#k-status"), "warn", "Demande de certificat à l'autorité…");
     try {
-      const r = await api("trust", { certificat: c.certificat, action: ajouter ? "ajouter" : "retirer" });
-      c.approuve = r.approuve;
+      const r = await api("certifier", { cle_privee: c.privee, mdp: c.mdp || "", nom: c.cert?.titulaire || "" });
+      Object.assign(c, { certificat: r.certificat, cert: r.cert, pfx: r.pfx, approuve: r.approuve, confiance: r.confiance });
       majCle();
-      statut($("#k-status"), "ok", c.approuve
-        ? "Certificat approuvé : vos signatures apparaissent valides sur ce PC"
-        : "Certificat retiré des certificats de confiance");
+      afficherFichiersCle();
+      await remplirFeuilleCle();
+      statut($("#k-status"), "ok", "Certificat émis par l'autorité : téléchargez le nouveau .pfx");
     } catch (e) {
       statut($("#k-status"), "err", e.message);
     } finally {
@@ -610,7 +615,7 @@ function brancherSigner() {
       s.resultat = r;
       $("#s-signataire").textContent = r.signataire;
       $("#s-date").textContent = formatDate(new Date().toISOString());
-      $("#s-sub").textContent = `Clé RSA ${r.taille_cle} bits · certificat ${r.approuve ? "approuvé" : "non approuvé"} sur ce PC`;
+      $("#s-sub").textContent = `Clé RSA ${r.taille_cle} bits · certificat ${r.approuve ? "certifié par l'autorité" : "non reconnu"}`;
       $("#s-foot").textContent = r.format;
       $("#s-sig-name").textContent = r.nom;
       $("#s-sig-meta").textContent = r.type === "cms"
@@ -624,7 +629,7 @@ function brancherSigner() {
       statut($("#s-status"), r.approuve ? "ok" : "warn", r.type === "cms"
         ? `Signé : envoyez ${s.fichier.name} avec ${r.nom}`
         : `Signé : ${r.nom} contient sa signature${r.type === "authenticode" ? ", visible dans Propriétés › Signatures numériques" : ""}`
-          + (r.approuve ? "" : ". Le certificat n'est pas encore approuvé sur ce PC (étape Clés)"));
+          + (r.approuve ? "" : ". Le certificat n'est pas reconnu : faites-le certifier (étape Clés)"));
     } catch (e) {
       statut($("#s-status"), "err", e.message);
     } finally {
