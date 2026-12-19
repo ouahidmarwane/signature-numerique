@@ -268,14 +268,20 @@ kbd {
 .files { display: flex; flex-direction: column; gap: 8px; }
 .file-row {
   display: flex; align-items: center; gap: 10px;
-  height: 52px; padding: 0 10px 0 14px;
+  min-height: 52px; padding: 8px 10px 8px 14px;
   border-radius: 10px; border: 1px solid var(--line);
   background: var(--deep);
 }
 .file-row > .ico { color: var(--t2); --duo: var(--accent); --duo-a: .4; }
 .fr-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .file-row .name { font: 400 13px/18px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-row .meta { font-size: 12px; line-height: 16px; color: var(--t3); }
+.file-row .meta { font-size: 12px; line-height: 16px; color: var(--t3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-row.is-stack { flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 12px 12px 12px 14px; }
+.file-row.is-stack > .ico { margin-top: 1px; }
+.file-row.is-stack .fr-body { flex: 1 1 0; }
+.file-row.is-stack .meta { white-space: normal; overflow: visible; }
+.file-row.is-stack .name { font: 500 13px/18px var(--sans); }
+.fr-actions { display: flex; flex-wrap: wrap; gap: 8px; flex-basis: 100%; padding-left: 28px; }
 
 .divider { display: flex; align-items: center; gap: 12px; color: var(--t3); font-size: 12px; }
 .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
@@ -615,7 +621,7 @@ kbd {
   .main { padding: 24px 16px; }
   .page-head h1 { font-size: 24px; line-height: 32px; }
   .stage { padding: 32px 12px; min-height: 0; }
-  .sheet { padding: 28px 24px 72px; min-height: 520px; }
+  .sheet { padding: 28px 24px 156px; min-height: 520px; }
   .sheet-title { font-size: 26px; line-height: 32px; }
   .sheet-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hash { grid-template-columns: repeat(2, max-content); }
@@ -891,4 +897,227 @@ kbd {
   .nav { width: 100%; overflow-x: auto; scrollbar-width: none; }
   .nav-item { flex: none; }
   .tr-card { padding: 16px; }
+}
+
+/* --- clé ancienne de chaque carte */
+.tr-cle { margin: -4px -6px 0; padding: 8px 0 4px; }
+.cle-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.cle-ombre { fill: rgba(0, 0, 0, .7); filter: url(#ombre-cle); transition: transform 400ms var(--ease), opacity 400ms var(--ease); transform-box: fill-box; transform-origin: center; }
+.cle-corps {
+  transform-box: view-box; transform-origin: 300px 100px;
+  transition: transform 600ms var(--ease);
+}
+.cle-metal { transition: opacity 400ms var(--ease); }
+.cle-gravure {
+  font: 600 8.5px var(--mono); letter-spacing: 2.4px;
+  fill: #2a1c05; fill-opacity: .62;
+  paint-order: stroke; stroke: rgba(255, 240, 200, .35); stroke-width: .6px;
+}
+.tr-card.is-publique .cle-gravure { fill: #1f2328; stroke: rgba(255, 255, 255, .4); }
+.cle-reflet { opacity: 0; transform: translateX(0); }
+
+/* au repos : patine ancienne, un peu sourde */
+.tr-card:not(.is-active) .cle-metal { opacity: .82; }
+.tr-card:not(.is-active) .cle-svg { filter: saturate(.8) brightness(.92); }
+
+/* survol : la clé se soulève et un reflet court sur la tige */
+@media (hover: hover) and (pointer: fine) {
+  .tr-card:not(.is-active):hover .cle-corps { transform: translateY(-4px) rotate(-.6deg); }
+  .tr-card:not(.is-active):hover .cle-ombre { transform: scale(.94); opacity: .7; }
+  .tr-card:hover .cle-reflet { animation: reflet-tige 900ms var(--ease); }
+}
+
+/* clé active : polie, engagée dans la serrure */
+.cle-serrure { opacity: 0; transform: translateX(14px); transition: opacity 400ms var(--ease), transform 400ms var(--ease); }
+.tr-card.is-active .cle-serrure { opacity: 1; transform: none; }
+.tr-card.is-active .cle-corps { transform: translateX(34px); }
+.tr-card.is-active .cle-metal { filter: url(#patine-poli); }
+.tr-card.is-active .cle-svg { filter: drop-shadow(0 0 18px rgba(201, 164, 92, .18)); }
+.tr-card.is-active.is-publique .cle-svg { filter: drop-shadow(0 0 18px rgba(180, 196, 214, .16)); }
+
+/* --- serrure à goupilles : état verrouillé (au repos) et déverrouillé (clé active) */
+.cle-fente { fill: #1a1206; opacity: .75; }
+.cle-goupille { fill: #8a6a30; transform: translateY(0); }
+.cle-cisaille { stroke: #3a2708; stroke-width: 1; stroke-opacity: .5; }
+.cle-halo, .cle-anneau { opacity: 0; }
+.cle-lueur { fill: #ffd98a; opacity: 0; }
+.cle-anneau { fill: none; stroke: #f1d896; stroke-width: 2; transform-box: fill-box; transform-origin: center; }
+.cle-pene { transform: translateX(0); }
+.tr-card.is-active .cle-goupille { fill: #f1d896; transform: translateY(var(--h)); }
+.tr-card.is-active .cle-cisaille { stroke: #f1d896; stroke-opacity: .85; }
+.tr-card.is-active .cle-pene { transform: translateX(-34px); }
+.tr-card.is-active .cle-halo { opacity: .55; }
+.tr-card.is-active .cle-lueur { opacity: .7; }
+.tr-card.is-publique .cle-lueur { fill: #dfe7f0; }
+
+/* --- « Utiliser » : la clé s'aligne, entre (les dents lèvent les goupilles une à une),
+   bute, tourne d'un quart de tour : clic, le pêne recule, la serrure s'allume,
+   la clé revient à plat et un reflet court sur la tige. */
+.tr-card.is-engage .cle-corps { animation: engager 2200ms both; }
+@keyframes engager {
+  0%   { transform: translate(-58px, -6px) rotate(-1.5deg); animation-timing-function: cubic-bezier(.3, 0, .2, 1); }
+  14%  { transform: translate(-48px, 0); animation-timing-function: cubic-bezier(.55, 0, .25, 1); }
+  46%  { transform: translateX(37px); animation-timing-function: cubic-bezier(.2, 0, .3, 1); }
+  51%  { transform: translateX(34px); animation-timing-function: cubic-bezier(.6, 0, .4, 1); }
+  66%  { transform: translateX(34px) scaleY(.07); }
+  73%  { transform: translateX(34px) scaleY(.07); animation-timing-function: cubic-bezier(.25, 0, .15, 1); }
+  88%  { transform: translateX(34px) scaleY(1.04); }
+  100% { transform: translateX(34px); }
+}
+.tr-card.is-engage .cle-serrure { animation: serrure-entre 2200ms both; }
+@keyframes serrure-entre {
+  0%        { opacity: 0; transform: translateX(16px); animation-timing-function: cubic-bezier(.2, 0, .2, 1); }
+  13%, 66%  { opacity: 1; transform: none; }
+  68%       { transform: translateX(1.6px); }
+  71%, 100% { opacity: 1; transform: none; }
+}
+/* goupilles levées par les dents, dans l'ordre où elles passent */
+.tr-card.is-engage .cle-goupille { animation: goupille 2200ms both; animation-delay: calc(var(--i) * 70ms); }
+@keyframes goupille {
+  0%, 26% { transform: translateY(0); fill: #8a6a30; }
+  31%     { transform: translateY(calc(var(--h) - 3px)); fill: #c79a4a; }
+  35%     { transform: translateY(var(--h)); fill: #f1d896; }
+  100%    { transform: translateY(var(--h)); fill: #f1d896; }
+}
+.tr-card.is-engage .cle-cisaille { animation: cisaille 2200ms both; }
+@keyframes cisaille {
+  0%, 48% { stroke: #3a2708; stroke-opacity: .5; }
+  53%     { stroke: #fff2cc; stroke-opacity: 1; }
+  100%    { stroke: #f1d896; stroke-opacity: .85; }
+}
+.tr-card.is-engage .cle-pene { animation: pene-ouvre 2200ms both; }
+@keyframes pene-ouvre {
+  0%, 64% { transform: translateX(0); animation-timing-function: cubic-bezier(.7, 0, .9, .4); }
+  70%     { transform: translateX(-36px); }
+  74%, 100% { transform: translateX(-34px); }
+}
+.tr-card.is-engage .cle-halo { animation: halo 2200ms both; }
+.tr-card.is-engage .cle-lueur { animation: lueur 2200ms both; }
+@keyframes halo  { 0%, 69% { opacity: 0; } 73% { opacity: 1; } 100% { opacity: .55; } }
+@keyframes lueur { 0%, 69% { opacity: 0; } 72% { opacity: 1; } 100% { opacity: .7; } }
+.tr-card.is-engage .cle-anneau { animation: anneau 2200ms both; }
+@keyframes anneau {
+  0%, 69% { opacity: 0; transform: scale(.6); }
+  71%     { opacity: .9; transform: scale(.8); }
+  92%, 100% { opacity: 0; transform: scale(3.4); }
+}
+.tr-card.is-engage .cle-reflet { animation: reflet-tige 800ms 1850ms var(--ease) both; }
+.tr-card.is-engage .tr-badge { animation: badge-pose 2200ms both; }
+@keyframes badge-pose {
+  0%, 70% { opacity: 0; transform: scale(.86); }
+  78%     { opacity: 1; transform: scale(1.06); }
+  100%    { opacity: 1; transform: none; }
+}
+
+/* --- l'ancienne clé active : quart de tour inverse (le pêne ressort), puis elle sort */
+.tr-card.is-retire .cle-corps { animation: retirer 900ms both; }
+@keyframes retirer {
+  0%   { transform: translateX(34px); animation-timing-function: cubic-bezier(.5, 0, .3, 1); }
+  25%  { transform: translateX(34px) scaleY(.07); }
+  45%  { transform: translateX(34px); animation-timing-function: cubic-bezier(.4, 0, .2, 1); }
+  100% { transform: none; }
+}
+.tr-card.is-retire .cle-serrure { animation: serrure-sort 900ms both; }
+@keyframes serrure-sort { 0%, 55% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateX(16px); } }
+.tr-card.is-retire .cle-pene { animation: pene-ferme 900ms both; }
+@keyframes pene-ferme { 0%, 18% { transform: translateX(-34px); } 32%, 100% { transform: translateX(0); } }
+.tr-card.is-retire .cle-goupille { animation: goupille-tombe 900ms both; }
+@keyframes goupille-tombe { 0%, 45% { transform: translateY(var(--h)); fill: #f1d896; } 60%, 100% { transform: translateY(0); fill: #8a6a30; } }
+
+@keyframes reflet-tige {
+  from { opacity: 1; transform: translateX(0); }
+  to   { opacity: 0; transform: translateX(400px); }
+}
+
+.side-mini { display: block; width: 92px; height: 31px; margin: 0 0 8px -4px; transition: transform 300ms var(--ease); }
+.side-mini svg { width: 100%; height: 100%; display: block; overflow: visible; }
+@media (hover: hover) and (pointer: fine) { .side-card:hover .side-mini { transform: translateX(3px) rotate(-2deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .tr-card.is-engage *, .tr-card.is-retire *, .tr-card:hover .cle-reflet { animation: none !important; }
+  .cle-corps, .cle-serrure, .side-mini { transition: none; }
+}
+
+/* ==========================================================================
+   Scène de déverrouillage (serrure à goupilles en coupe)
+   ========================================================================== */
+.scene-serrure {
+  position: fixed; inset: 0; z-index: 50;
+  display: grid; place-items: center; padding: 24px;
+  background: rgba(6, 6, 7, .72);
+  backdrop-filter: blur(10px) saturate(.9);
+  opacity: 0; transition: opacity 320ms var(--ease);
+}
+.scene-serrure.is-ouverte { opacity: 1; }
+.scene-serrure.is-sortie { opacity: 0; transition-duration: 360ms; }
+.sc-panneau {
+  width: min(1080px, 100%);
+  padding: 24px 28px 22px; border-radius: 20px;
+  background: linear-gradient(180deg, rgba(28, 26, 22, .96), rgba(14, 13, 12, .97));
+  border: 1px solid rgba(201, 164, 92, .22);
+  box-shadow: 0 40px 120px rgba(0, 0, 0, .6), inset 0 1px 0 rgba(255, 240, 200, .06);
+  transform: translateY(14px) scale(.985); transition: transform 420ms var(--ease);
+}
+.scene-serrure.is-ouverte .sc-panneau { transform: none; }
+.scene-serrure.is-sortie .sc-panneau { transform: scale(.98); }
+.sc-tete { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.sc-sur { margin: 0; font: 500 12px/16px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--t3); transition: color 300ms var(--ease); }
+.scene-serrure.is-ouvert .sc-sur { color: var(--accent); }
+.sc-titre { margin: 4px 0 0; font: 400 28px/34px var(--serif); }
+.sc-svg { display: block; width: 100%; height: auto; margin: 8px 0 4px; overflow: visible; }
+
+.sc-chambre { fill: #150e05; opacity: .9; }
+.sc-ressort { fill: none; stroke: #c3c9cf; stroke-width: 2.2; stroke-linejoin: round; opacity: .85; }
+.sc-chiffre {
+  font: 600 22px var(--mono); text-anchor: middle; fill: var(--t3);
+  transition: fill 240ms var(--ease);
+}
+.sc-chiffre.is-aligne { fill: #f1d896; }
+.sc-cisaille { stroke: #3a2708; stroke-width: 1.5; stroke-dasharray: 5 5; opacity: .7; transition: stroke 300ms var(--ease), opacity 300ms var(--ease); }
+.scene-serrure.is-aligne .sc-cisaille { stroke: #fff0c4; opacity: 1; stroke-dasharray: none; filter: drop-shadow(0 0 6px rgba(241, 216, 150, .9)); }
+.sc-gravure { font: 600 11px var(--mono); letter-spacing: 3px; fill: #2a1c05; fill-opacity: .55; }
+.sc-halo { opacity: 0; transition: opacity 500ms var(--ease); }
+.scene-serrure.is-ouvert .sc-halo { opacity: .8; }
+.sc-anneau { fill: none; stroke: #f1d896; stroke-width: 3; opacity: 0; transform-box: fill-box; transform-origin: center; }
+.scene-serrure.is-ouvert .sc-anneau { animation: sc-anneau 900ms var(--ease) both; }
+@keyframes sc-anneau { 0% { opacity: .95; transform: scale(.7); } 100% { opacity: 0; transform: scale(4); } }
+.scene-serrure.is-ouvert .sc-panneau { animation: sc-clic 260ms var(--ease); }
+@keyframes sc-clic { 0% { transform: none; } 35% { transform: translateY(2px); } 100% { transform: none; } }
+
+.sc-etapes {
+  list-style: none; margin: 4px 0 0; padding: 0;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
+  counter-reset: etape;
+}
+.sc-etapes li {
+  counter-increment: etape;
+  position: relative; padding: 10px 0 0;
+  font-size: 13px; line-height: 18px; color: var(--t3);
+  transition: color 240ms var(--ease);
+}
+.sc-etapes li::before {
+  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; border-radius: 2px;
+  background: rgba(255, 255, 255, .08);
+}
+.sc-etapes li::after {
+  content: ""; position: absolute; top: 0; left: 0; height: 2px; width: 0; border-radius: 2px;
+  background: var(--accent); transition: width 400ms var(--ease);
+}
+.sc-etapes li.is-en-cours { color: var(--t1); }
+.sc-etapes li.is-en-cours::after { width: 45%; }
+.sc-etapes li.is-faite { color: var(--t2); }
+.sc-etapes li.is-faite::after { width: 100%; }
+.sc-legende { margin: 14px 0 0; font-size: 13px; line-height: 19px; color: var(--t2); max-width: 78ch; }
+.sc-legende .mono { font-family: var(--mono); color: var(--accent); letter-spacing: .04em; }
+
+.tr-card.is-eclaire { animation: carte-eclaire 1200ms var(--ease); }
+@keyframes carte-eclaire {
+  0%   { box-shadow: 0 0 0 1px rgba(241, 216, 150, .9), 0 0 48px rgba(201, 164, 92, .45); }
+  100% { box-shadow: 0 0 0 1px rgba(241, 216, 150, 0), 0 0 48px rgba(201, 164, 92, 0); }
+}
+
+@media (max-width: 760px) {
+  .scene-serrure { padding: 12px; }
+  .sc-panneau { padding: 18px 16px; }
+  .sc-titre { font-size: 22px; line-height: 28px; }
+  .sc-etapes li { font-size: 11px; }
 }
