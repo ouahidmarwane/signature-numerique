@@ -1206,6 +1206,7 @@ function svgCle(c, mini = false) {
         <rect width="600" height="200" fill="#fff"/>${gardes}
       </mask>
       <clipPath id="${id}-c"><rect x="140" y="91" width="380" height="18" rx="9"/></clipPath>
+      <radialGradient id="${id}-g"><stop offset="0" stop-color="#ffe3a3" stop-opacity=".95"/><stop offset=".45" stop-color="#e0a93b" stop-opacity=".35"/><stop offset="1" stop-color="#e0a93b" stop-opacity="0"/></radialGradient>
     </defs>
     ${mini ? "" : '<ellipse class="cle-ombre" cx="290" cy="184" rx="236" ry="7"/>'}
     <g class="cle-corps">
@@ -1223,13 +1224,30 @@ function svgCle(c, mini = false) {
       ${gravure}
       ${mini ? "" : `<g clip-path="url(#${id}-c)"><rect class="cle-reflet" x="60" y="88" width="70" height="24" fill="url(#reflet-g)"/></g>`}
     </g>
-    ${mini ? "" : `<g class="cle-serrure" aria-hidden="true">
+    ${mini ? "" : serrureCle(hex, id)}
+  </svg>`;
+}
+
+/* Serrure à goupilles : chaque goupille monte selon une dent de la clé (même chiffre
+   de l'empreinte), le pêne recule quand la clé tourne, puis le trou de serrure s'allume. */
+function serrureCle(hex, id) {
+  const goupilles = [0, 1, 2, 3, 4].map((i) => {
+    const x = 515 + i * 8, h = 5 + Math.round((parseInt(hex[i], 16) / 15) * 7);
+    return `<rect class="cle-fente" x="${x - 2}" y="44" width="4" height="26" rx="2"/>
+      <rect class="cle-goupille" style="--i:${i};--h:-${h}px" x="${x - 1.25}" y="58" width="2.5" height="11" rx="1.2"/>`;
+  }).join("");
+  return `<g class="cle-serrure" aria-hidden="true">
+      <rect class="cle-pene" x="540" y="90" width="44" height="20" rx="3" fill="url(#acier-h)"/>
       <rect x="496" y="34" width="70" height="140" rx="35" fill="url(#laiton-h)" filter="url(#patine)"/>
       <rect x="502" y="40" width="58" height="128" rx="29" fill="none" stroke="#3a2708" stroke-opacity=".45"/>
+      ${goupilles}
+      <line class="cle-cisaille" x1="509" y1="51.5" x2="553" y2="51.5"/>
+      <circle class="cle-halo" cx="531" cy="112" r="34" fill="url(#${id}-g)"/>
       <circle cx="531" cy="98" r="9.5" fill="#120c03"/><path d="M526 102 L523 132 L539 132 L536 102 Z" fill="#120c03"/>
-      <circle cx="531" cy="56" r="2.8" fill="#3a2708" opacity=".6"/><circle cx="531" cy="152" r="2.8" fill="#3a2708" opacity=".6"/>
-    </g>`}
-  </svg>`;
+      <g class="cle-lueur"><circle cx="531" cy="98" r="5.5"/><path d="M528.4 101 L526.6 128 L535.4 128 L533.6 101 Z"/></g>
+      <circle class="cle-anneau" cx="531" cy="112" r="14"/>
+      <circle cx="531" cy="154" r="2.8" fill="#3a2708" opacity=".6"/>
+    </g>`;
 }
 
 function carteCle(x) {
@@ -1312,6 +1330,7 @@ function carteCle(x) {
 }
 
 function activerCle(x, mdp) {
+  const precedente = etat.cle?.empreinte;
   const { enregistree, ...cle } = x;
   etat.cle = { ...cle, mdp };
   afficherFichiersCle();
@@ -1319,9 +1338,16 @@ function activerCle(x, mdp) {
   rafraichirFeuille($("#k-grid"));
   void remplirFeuilleCle();
   rendreTrousseau();
-  // la clé choisie entre dans la serrure et tourne
-  const carte = [...$$(".tr-card")].find((el) => el.dataset.empreinte === x.empreinte);
-  if (carte) { carte.classList.add("is-engage"); onde(carte); setTimeout(() => carte.classList.remove("is-engage"), 1300); }
+  // La clé choisie entre dans la serrure, lève les goupilles, tourne : le pêne recule (2,2 s).
+  // L'ancienne clé active tourne en sens inverse et sort de sa serrure.
+  const carteDe = (e) => [...$$(".tr-card")].find((el) => el.dataset.empreinte === e);
+  const carte = carteDe(x.empreinte), avant = precedente !== x.empreinte && carteDe(precedente);
+  if (avant) { avant.classList.add("is-retire"); setTimeout(() => avant.classList.remove("is-retire"), 1000); }
+  if (carte) {
+    carte.classList.add("is-engage");
+    setTimeout(() => { if (carte.isConnected) onde(carte.querySelector(".cle-serrure") || carte); }, reduit ? 0 : 1560);
+    setTimeout(() => carte.classList.remove("is-engage"), 2300);
+  }
   statut($("#tr-status"), "ok", `${x.cert?.titulaire || "Clé"} est la clé active : elle signera vos documents`);
 }
 
