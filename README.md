@@ -71,6 +71,14 @@ clic droit sur le fichier › Propriétés › Signatures numériques › Signat
 **Vérifier** accepte n'importe quel fichier reçu : ses signatures intégrées sont lues et
 contrôlées (signataire, date, intégrité, confiance), ou celles du `.p7s` / `.sig` fourni.
 
+**Inspecter** (4e étape) affiche le détail de toutes les signatures d'un document reçu :
+signataire, date, motif, algorithme, émetteur, validité et numéro de série du certificat,
+chaîne de certification, et statut (intégrité, autorité, révocation OCSP/CRL). Elle lit
+les signatures intégrées des PDF, des exécutables (Windows) et des documents **Word,
+Excel et PowerPoint** (`.docx`, `.xlsx`, `.pptx`… : XML-DSig dans `_xmlsignatures/`,
+contrôlé partie par partie). Pour un fichier signé à part, on dépose le fichier et son
+`.p7s` / `.sig` ensemble.
+
 **Autorité de certification et révocation.** Pour chaque signature, la chaîne de
 certificats est reconstruite jusqu'à une autorité racine (CA) reconnue : autorité de la
 plateforme, magasin Windows (ou bundle du système sur un serveur Linux), en
@@ -174,6 +182,7 @@ signature_tool/crypto_core.py   hachage, clés, signature, vérification
 signature_tool/signatures_integrees.py
                                 certificat X.509, signatures PDF / Authenticode / .p7s, analyse
 signature_tool/revocation.py    chaîne de certification, OCSP, CRL
+signature_tool/office.py        signatures intégrées Word / Excel / PowerPoint (XML-DSig)
 signature_tool/autorite.py      autorité de certification de la plateforme, CRL, révocation
 signature_tool/rsa_manuel.py    RSA pédagogique from scratch
 main.py                         ligne de commande

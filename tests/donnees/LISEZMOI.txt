@@ -1,0 +1,4 @@
+hello-world-signed.docx et hello-world-signed.xlsx : documents signés par
+Microsoft Office, issus des données de test d'Apache POI
+(https://github.com/apache/poi, test-data/xmldsign), licence Apache 2.0.
+Ils servent à vérifier la lecture des signatures Office sur de vrais fichiers.

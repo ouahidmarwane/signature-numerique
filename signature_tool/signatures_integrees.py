@@ -44,6 +44,7 @@ from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID, ObjectIdentifier
 
 from . import autorite
+from . import office
 from . import crypto_core as cc
 from . import revocation
 
@@ -73,6 +74,8 @@ def type_fichier(nom: str, donnees: bytes | None = None) -> str:
         return "pdf"
     if ext in EXT_AUTHENTICODE:
         return "authenticode"
+    if office.est_office(nom):
+        return "office"
     return "autre"
 
 
@@ -719,6 +722,38 @@ def _analyser_pdf(donnees: bytes) -> tuple[list[dict], str | None]:
     return resultats, None
 
 
+def _analyser_office(donnees: bytes) -> tuple[list[dict], str | None]:
+    """Signatures Word / Excel / PowerPoint (XML-DSig dans le paquet)."""
+    sigs, erreur = office.signatures(donnees)
+    resultats = []
+    for s in sigs:
+        entree = {"format": "Office (XML-DSig intégrée)"}
+        if "erreur" in s:
+            entree.update(statut="invalide", message=f"Signature illisible : {s['erreur']}.")
+            resultats.append(entree)
+            continue
+        cert = s["certificat"]
+        approuve = _confiance(entree, certificat_en_der(cert),
+                              [certificat_en_der(c) for c in s["extras"]], s["date"])
+        entree.update({
+            "certificat": info_certificat(cert),
+            "date": _date(s["date"]),
+            "algorithme": s["algorithme"],
+        })
+        if s["motif"]:
+            entree["motif"] = s["motif"]
+        entree["statut"], entree["message"] = _verdict(s["integre"], s["valide"], bool(approuve),
+                                                       entree.get("revocation"))
+        if s["problemes"]:
+            entree["message"] += " Parties modifiées : " + ", ".join(s["problemes"][:5]) + "."
+        elif s["non_couvertes"]:
+            entree["avertissement"] = ("Parties non couvertes par la signature (Office n'y inclut pas, "
+                                       "par exemple, les propriétés du document) : "
+                                       + ", ".join(s["non_couvertes"][:6]) + ".")
+        resultats.append(entree)
+    return resultats, erreur
+
+
 _PS_LIRE = r"""
 try {
   $s = Get-AuthenticodeSignature -LiteralPath $env:SIG_FICHIER
@@ -870,6 +905,11 @@ def analyser(
 
     if t == "pdf":
         sigs, erreur = _analyser_pdf(donnees)
+        rapport["signatures"] += sigs
+        if erreur:
+            rapport["remarques"].append(erreur)
+    elif t == "office":
+        sigs, erreur = _analyser_office(donnees)
         rapport["signatures"] += sigs
         if erreur:
             rapport["remarques"].append(erreur)
