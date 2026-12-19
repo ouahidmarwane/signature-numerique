@@ -808,6 +808,85 @@ class TestVercel(unittest.TestCase):
         self.assertIsNone(f("/inexistant.js"))
 
 
+class TestAuthenticodePE(unittest.TestCase):
+    """Authenticode des exécutables produit en Python (plateforme hébergée, hors Windows)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import warnings
+        warnings.simplefilter("ignore")
+        from signature_tool import authenticode, signatures_integrees as si
+        cls.ac, cls.si = authenticode, si
+        cls.cle = cc.generer_cles(2048)
+        cls.cert = si.creer_certificat(cls.cle, "Paul Programme")
+        try:  # petits exécutables non signés livrés avec pip (PE32 et PE32+)
+            import pip._vendor.distlib as distlib
+            dossier = os.path.dirname(distlib.__file__)
+            cls.exes = {f: open(os.path.join(dossier, f), "rb").read() for f in ("t32.exe", "t64.exe")}
+        except (ImportError, OSError):
+            cls.exes = {}
+
+    def setUp(self):
+        if not self.exes:
+            self.skipTest("exécutables d'exemple de pip introuvables")
+
+    def test_signer_puis_verifier(self):
+        for nom, exe in self.exes.items():
+            self.assertIsNone(self.ac.lire(exe))
+            signe = self.ac.signer_pe(exe, self.cle, self.cert, [autorite.certificat()])
+            s = self.ac.lire(signe)
+            self.assertTrue(s["integre"] and s["valide"], nom)
+            self.assertEqual(s["certificat"], self.cert)
+            self.assertTrue(self.ac.lire(self.ac.signer_pe(signe, self.cle, self.cert))["valide"])  # re-signature
+            altere = bytearray(signe)
+            altere[3000] ^= 1
+            self.assertFalse(self.ac.lire(bytes(altere))["integre"])
+            self.assertEqual(self.si._analyser_pe(signe)[0][0]["statut"], "valide")
+            self.assertEqual(self.si._analyser_pe(bytes(altere))[0][0]["statut"], "modifie")
+
+    def test_signer_hors_windows(self):
+        from unittest import mock
+        with mock.patch.object(self.si, "SOUS_WINDOWS", False):
+            r = self.si.signer(self.exes["t64.exe"], "outil.exe", self.cle, self.cert, catalogue=False)
+            self.assertEqual((r["type"], r["nom"]), ("authenticode", "outil-signe.exe"))
+            a = self.si.analyser(r["contenu"], r["nom"])
+            self.assertEqual(a["signatures"][0]["statut"], "valide")
+            self.assertEqual(self.si.signer(b"Write-Output 1", "s.ps1", self.cle, self.cert,
+                                            catalogue=False)["type"], "p7m")
+        with self.assertRaises(self.ac.ErreurPE):
+            self.ac.signer_pe(b"MZ pas un exe" + bytes(80), self.cle, self.cert)
+
+    @unittest.skipUnless(sys.platform == "win32", "contrôle par Windows lui-même")
+    def test_windows_reconnait_la_signature(self):
+        import subprocess
+        d = tempfile.mkdtemp()
+        try:
+            signe = self.ac.signer_pe(self.exes["t64.exe"], self.cle, self.cert, [autorite.certificat()])
+            altere = bytearray(signe)
+            altere[3000] ^= 1
+            for nom, octets in (("signe.exe", signe), ("altere.exe", bytes(altere))):
+                with open(os.path.join(d, nom), "wb") as f:
+                    f.write(octets)
+            script = ("foreach($f in 'signe.exe','altere.exe'){ $s = Get-AuthenticodeSignature -LiteralPath "
+                      "(Join-Path $env:D $f); '{0}|{1}' -f $s.Status, $s.SignerCertificate.Subject }")
+            sortie = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                                    capture_output=True, text=True, timeout=120,
+                                    env={**os.environ, "D": d}).stdout.splitlines()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        # Racine de l'autorité non installée sur ce PC : « UnknownError » (racine non approuvée), pas une erreur de format.
+        self.assertTrue(sortie[0].startswith(("Valid|CN=Paul", "UnknownError|CN=Paul")), sortie)
+        self.assertTrue(sortie[1].startswith("HashMismatch|"))
+
+    @unittest.skipUnless(sys.platform == "win32", "python.exe signé par la PSF sous Windows")
+    def test_lit_une_vraie_signature(self):
+        with open(sys.executable, "rb") as f:
+            s = self.ac.lire(f.read())
+        if s is None:
+            self.skipTest("python.exe non signé")
+        self.assertTrue(s["integre"] and s["valide"])
+
+
 class TestOffice(unittest.TestCase):
     """Signatures Word / Excel réelles (Apache POI), sans accès réseau."""
 

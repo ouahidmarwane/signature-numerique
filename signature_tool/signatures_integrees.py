@@ -12,6 +12,8 @@ publique à une identité. Ce module :
                                       (panneau « Signatures » d'Acrobat / Edge) ;
         * .exe, .dll, .msi, .ps1…  -> signature Authenticode intégrée
                                       (onglet « Signatures numériques » de Windows) ;
+                                      hors Windows, les exécutables (.exe, .dll…)
+                                      sont signés en Python (module authenticode) ;
         * Word, Excel, PowerPoint  -> signature XML-DSig intégrée au paquet
                                       (volet « Signatures » d'Office) ;
         * tout autre fichier       -> enveloppe CMS/PKCS#7 (.p7m) : un seul
@@ -47,6 +49,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID, ObjectIdentifier
 
+from . import authenticode
 from . import autorite
 from . import office
 from . import crypto_core as cc
@@ -60,6 +63,7 @@ EXT_AUTHENTICODE = {
 }
 OID_SIGNATURE_DOCUMENT = ObjectIdentifier("1.3.6.1.4.1.311.10.3.12")  # Microsoft Document Signing
 _SANS_FENETRE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+SOUS_WINDOWS = sys.platform == "win32"  # outils Windows (PowerShell) disponibles
 
 # pyHanko journalise chaque certificat non approuvé avec sa trace complète :
 # c'est un résultat attendu ici (rapporté à l'utilisateur), pas une erreur.
@@ -609,10 +613,20 @@ def signer(
         r = {"type": "pdf", "format": "PAdES (signature intégrée au PDF)",
              "nom": nom_signe, "contenu": signer_pdf(donnees, cle, cert, motif)}
         fichier_couvert = (nom_signe, r["contenu"])
-    elif t == "authenticode" and sys.platform == "win32":
+    elif t == "authenticode" and SOUS_WINDOWS:
         base, ext = os.path.splitext(nom)
         return {"type": "authenticode", "format": "Authenticode (signature intégrée, reconnue par Windows)",
                 "nom": f"{base}-signe{ext}", "contenu": signer_authenticode(donnees, nom, cle, cert)}
+    elif t == "authenticode" and authenticode.est_pe(donnees):
+        # Serveur hors Windows (Vercel) : même signature Authenticode, produite en Python.
+        base, ext = os.path.splitext(nom)
+        autres = [autorite.certificat()] if autorite.est_emis_par_autorite(cert) else []
+        try:
+            contenu = authenticode.signer_pe(donnees, cle, cert, autres)
+        except authenticode.ErreurPE as e:
+            raise ErreurSignature(f"Exécutable non signable : {e}.") from None
+        return {"type": "authenticode", "format": "Authenticode (signature intégrée, reconnue par Windows)",
+                "nom": f"{base}-signe{ext}", "contenu": contenu}
     elif t == "office":
         base, ext = os.path.splitext(nom)
         autres = [autorite.certificat()] if autorite.est_emis_par_autorite(cert) else []
@@ -625,12 +639,12 @@ def signer(
         fichier_couvert = (r["nom"], contenu)
     else:
         fmt = "CMS / PKCS#7 enveloppante (.p7m : document et signature dans un seul fichier)"
-        if t == "authenticode":  # serveur hors Windows : pas d'outil Authenticode
-            fmt += " — la signature intégrée Authenticode nécessite la version Windows locale"
+        if t == "authenticode":  # script ou installeur sur un serveur hors Windows
+            fmt += " — la signature intégrée des scripts et installeurs nécessite la version Windows locale"
         r = {"type": "p7m", "format": fmt,
              "nom": f"{nom}.p7m", "contenu": signer_cms(donnees, cle, cert, detache=False)}
         fichier_couvert = (nom, donnees)  # le catalogue Windows couvre le document d'origine
-    if catalogue and sys.platform == "win32":
+    if catalogue and SOUS_WINDOWS:
         cat = creer_catalogue(fichier_couvert[1], fichier_couvert[0], cle, cert)
         r["catalogue"] = cat
         r["nom_catalogue"] = nom_catalogue(cat)
@@ -836,6 +850,24 @@ def _contenu_enveloppe(octets: bytes) -> bytes | None:
         return None
 
 
+def _analyser_pe(donnees: bytes) -> tuple[list[dict], str | None]:
+    """Authenticode d'un exécutable, contrôlé en Python (serveur hors Windows)."""
+    try:
+        s = authenticode.lire(donnees)
+    except authenticode.ErreurPE as e:
+        return [{"format": "Authenticode (intégrée)", "statut": "invalide",
+                 "message": f"Signature illisible : {e}."}], None
+    if s is None:
+        return [], None
+    entree = {"format": "Authenticode (intégrée)", "algorithme": s["algorithme"]}
+    approuve = _confiance(entree, certificat_en_der(s["certificat"]),
+                          [certificat_en_der(c) for c in s["extras"]], None)
+    entree["certificat"] = info_certificat(s["certificat"])
+    entree["statut"], entree["message"] = _verdict(s["integre"], s["valide"], bool(approuve),
+                                                   entree.get("revocation"))
+    return [entree], None
+
+
 def _analyser_cms(donnees: bytes, p7s: bytes, fmt: str = "CMS / PKCS#7 détachée (.p7s)") -> dict:
     from asn1crypto import cms
     from pyhanko.sign.validation import async_validate_detached_cms
@@ -955,6 +987,11 @@ def analyser(
             rapport["remarques"].append(erreur)
     elif t == "office":
         sigs, erreur = _analyser_office(donnees)
+        rapport["signatures"] += sigs
+        if erreur:
+            rapport["remarques"].append(erreur)
+    elif t == "authenticode" and not SOUS_WINDOWS and authenticode.est_pe(donnees):
+        sigs, erreur = _analyser_pe(donnees)
         rapport["signatures"] += sigs
         if erreur:
             rapport["remarques"].append(erreur)

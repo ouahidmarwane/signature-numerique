@@ -39,7 +39,8 @@ un certificat X.509 (auto-signé, au nom du titulaire, exportable en `.pfx` et `
 | Fichier signé | Signature | Où la voir |
 |---|---|---|
 | PDF | PAdES, intégrée au PDF | panneau « Signatures » d'Acrobat Reader / Edge |
-| `.exe`, `.dll`, `.msi`, `.ps1`, `.vbs`… | Authenticode, intégrée | Windows : Propriétés › Signatures numériques |
+| `.exe`, `.dll`, `.sys`… (exécutables) | Authenticode, intégrée — aussi sur la version hébergée | Windows : Propriétés › Signatures numériques |
+| `.msi`, `.ps1`, `.vbs`… (installeurs, scripts) | Authenticode, intégrée (version Windows locale) | Windows : Propriétés › Signatures numériques |
 | Word, Excel, PowerPoint (`.docx`, `.xlsx`, `.pptx`…) | XML-DSig intégrée au paquet (`_xmlsignatures/`) | Office : Fichier › Informations › Afficher les signatures |
 | tout autre fichier (`.txt`, images…) | CMS / PKCS#7 enveloppante (`.p7m`) | un seul fichier qui contient le document **et** sa signature ; lisible par OpenSSL (`openssl cms -verify`) |
 
@@ -149,8 +150,9 @@ python -m signature_tool.autorite revoquer 1a2b3c cle_compromise
 par défaut, celle de production fournie par Vercel. Sans `AUTORITE_CLE`/`AUTORITE_CERT`,
 la création de clé est refusée avec un message explicite. En local, l'autorité est créée
 automatiquement dans `autorite/` (exclu de git, à ne jamais publier). Hors Windows, les
-fichiers `.exe`/`.ps1` sont enveloppés dans un `.p7m` (Authenticode exige
-Windows), et Vercel limite chaque requête à 4,5 Mo.
+exécutables (`.exe`, `.dll`…) reçoivent la même signature Authenticode, produite en
+Python (`signature_tool/authenticode.py`) ; scripts et installeurs (`.ps1`, `.msi`…) sont
+enveloppés dans un `.p7m` (leur signature intégrée exige Windows), et Vercel limite chaque requête à 4,5 Mo.
 
 ### Interface graphique simple (Tkinter)
 ```bash
@@ -189,6 +191,7 @@ signature_tool/crypto_core.py   hachage, clés, signature, vérification
 signature_tool/signatures_integrees.py
                                 certificat X.509, signatures PDF / Authenticode / .p7m, analyse
 signature_tool/revocation.py    chaîne de certification, OCSP, CRL
+signature_tool/authenticode.py  Authenticode des exécutables sans Windows (signature, vérification)
 signature_tool/office.py        signatures intégrées Word / Excel / PowerPoint (XML-DSig)
 signature_tool/autorite.py      autorité de certification de la plateforme, CRL, révocation
 signature_tool/rsa_manuel.py    RSA pédagogique from scratch
