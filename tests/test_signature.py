@@ -8,8 +8,15 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from signature_tool import autorite  # noqa: E402
 from signature_tool import crypto_core as cc  # noqa: E402
 from signature_tool import rsa_manuel  # noqa: E402
+
+# L'autorité de test vit dans un dossier temporaire, jamais dans le dépôt.
+autorite.DOSSIER = tempfile.mkdtemp(prefix="autorite-test-")
+for _var in ("AUTORITE_CLE", "AUTORITE_CERT", "AUTORITE_REVOQUES", "VERCEL", "URL_PUBLIQUE",
+             "VERCEL_PROJECT_PRODUCTION_URL"):
+    os.environ.pop(_var, None)
 
 
 class TestSignature(unittest.TestCase):
@@ -263,7 +270,7 @@ class TestSignaturesIntegrees(unittest.TestCase):
         from signature_tool import signatures_integrees as si
         cls.si = si
         cls.cle = cc.generer_cles(2048)
-        cls.cert = si.creer_certificat(cls.cle, "Alice Test")
+        cls.cert = si.creer_certificat(cls.cle, "Alice Test", auto_signe=True)
         cls.pdf = cls._pdf_vierge()
 
     @staticmethod
@@ -557,3 +564,141 @@ class TestRevocation(unittest.TestCase):
         for url in ("http://127.0.0.1/ocsp", "http://192.168.1.1/crl", "file:///C:/Windows/win.ini",
                     "ftp://exemple.com/x", "http://localhost/x"):
             self.assertFalse(self.rv._url_autorisee(url), url)
+
+
+class TestAutorite(unittest.TestCase):
+    """Autorité de certification de la plateforme : émission, confiance, révocation."""
+
+    @classmethod
+    def setUpClass(cls):
+        import warnings
+        warnings.simplefilter("ignore")
+        from signature_tool import revocation, signatures_integrees as si
+        cls.si, cls.rv = si, revocation
+        cls.cle = cc.generer_cles(2048)
+        cls.cert = si.creer_certificat(cls.cle, "Claire Certifiee")
+        cls.pdf = TestSignaturesIntegrees._pdf_vierge()
+
+    def setUp(self):
+        self.rv._cache.clear()
+        os.environ.pop("AUTORITE_REVOQUES", None)
+
+    def tearDown(self):
+        os.environ.pop("AUTORITE_REVOQUES", None)
+        self.rv._cache.clear()
+
+    def _revoquer(self):
+        os.environ["AUTORITE_REVOQUES"] = f"{self.cert.serial_number:x}:2026-01-02:cle_compromise"
+
+    def test_certificat_emis_par_l_autorite(self):
+        from cryptography import x509
+        ca = autorite.certificat()
+        self.assertEqual(self.cert.issuer, ca.subject)
+        self.cert.verify_directly_issued_by(ca)
+        self.assertFalse(self.cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca)
+        bc = ca.extensions.get_extension_for_class(x509.BasicConstraints).value
+        self.assertTrue(bc.ca)
+        self.assertEqual(bc.path_length, 0)
+        self.assertTrue(self.si.est_approuve(self.cert))
+        self.assertEqual(self.si.etat_confiance(self.cert)["etat"], "plateforme")
+
+    def test_auto_signe_non_reconnu(self):
+        auto = self.si.creer_certificat(self.cle, "Mallory", auto_signe=True)
+        self.assertFalse(self.si.est_approuve(auto))
+        self.assertEqual(self.si.etat_confiance(auto)["etat"], "auto_signe")
+
+    def test_pdf_valide_sans_rien_installer(self):
+        signe = self.si.signer(self.pdf, "doc.pdf", self.cle, self.cert)["contenu"]
+        r = self.si.analyser(signe, "doc-signe.pdf")
+        s = r["signatures"][0]
+        self.assertEqual(s["statut"], "valide")
+        self.assertEqual(s["revocation"]["etat"], "bon")
+        self.assertEqual([e["role"] for e in s["chaine"]], ["signataire", "racine"])
+
+    def test_cms_puis_revocation(self):
+        p7s = self.si.signer(b"contrat", "contrat.txt", self.cle, self.cert)["contenu"]
+        ok = self.si.analyser(b"contrat", "contrat.txt", p7s, "contrat.txt.p7s")
+        self.assertEqual(ok["signatures"][0]["statut"], "valide")
+        self._revoquer()
+        self.rv._cache.clear()
+        ko = self.si.analyser(b"contrat", "contrat.txt", p7s, "contrat.txt.p7s")
+        self.assertEqual(ko["signatures"][0]["statut"], "revoque")
+        self.assertIn("clé privée compromise", ko["signatures"][0]["message"])
+        self.assertEqual(self.si.etat_confiance(self.cert)["etat"], "revoque")
+
+    def test_crl_signee(self):
+        from cryptography import x509
+        self._revoquer()
+        crl = x509.load_der_x509_crl(autorite.crl())
+        self.assertTrue(crl.is_signature_valid(autorite.certificat().public_key()))
+        self.assertIsNotNone(crl.get_revoked_certificate_by_serial_number(self.cert.serial_number))
+
+    def test_url_publique_dans_le_certificat(self):
+        from cryptography import x509
+        os.environ["URL_PUBLIQUE"] = "https://signature.exemple.app/"
+        try:
+            c = self.si.creer_certificat(self.cle, "Avec URL")
+        finally:
+            os.environ.pop("URL_PUBLIQUE")
+        dp = c.extensions.get_extension_for_class(x509.CRLDistributionPoints).value
+        self.assertEqual(dp[0].full_name[0].value, "https://signature.exemple.app/api/autorite.crl")
+
+    def test_hebergement_sans_configuration(self):
+        ancien = autorite._charge, autorite.DOSSIER
+        autorite._charge, autorite.DOSSIER = None, tempfile.mkdtemp()
+        os.environ["VERCEL"] = "1"
+        try:
+            self.assertIsNone(autorite.certificat())
+            with self.assertRaises(self.si.ErreurSignature):
+                self.si.creer_certificat(self.cle, "X")
+        finally:
+            os.environ.pop("VERCEL")
+            autorite._charge, autorite.DOSSIER = ancien
+
+    def test_configuration_par_variables(self):
+        import base64
+        from cryptography.hazmat.primitives import serialization
+        cle_ca, cert_ca = autorite.creer_autorite("Autre autorite")
+        ancien = autorite._charge
+        autorite._charge = None
+        os.environ["AUTORITE_CLE"] = base64.b64encode(cle_ca.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption())).decode()
+        os.environ["AUTORITE_CERT"] = cert_ca.public_bytes(serialization.Encoding.PEM).decode().replace("\n", "\\n")
+        try:
+            self.assertEqual(autorite.certificat(), cert_ca)
+        finally:
+            os.environ.pop("AUTORITE_CLE")
+            os.environ.pop("AUTORITE_CERT")
+            autorite._charge = ancien
+
+    def test_api(self):
+        import base64
+        import web_server as ws
+        k = ws.api_keygen({"nom": "Dora", "taille": 2048})
+        self.assertEqual(k["confiance"]["etat"], "plateforme")
+        self.assertTrue(k["approuve"])
+        auto = self.si.creer_certificat(self.cle, "Eve", auto_signe=True)
+        pfx = self.si.exporter_pfx(self.cle, auto, "mdp")
+        imp = ws.api_inspect_key({"fichier": base64.b64encode(pfx).decode(), "nom": "eve.pfx", "mdp": "mdp"})
+        self.assertEqual(imp["confiance"]["etat"], "auto_signe")
+        c = ws.api_certifier({"cle_privee": imp["cle_privee"], "mdp": "mdp", "nom": "Eve"})
+        self.assertEqual(c["confiance"]["etat"], "plateforme")
+        _cle, cert, chaine = __import__("cryptography.hazmat.primitives.serialization.pkcs12",
+                                        fromlist=["x"]).load_key_and_certificates(
+            base64.b64decode(c["pfx"]), b"mdp")
+        self.assertEqual(chaine, [autorite.certificat()])
+        self.assertTrue(ws.api_autorite({})["disponible"])
+        contenu, mime, _nom = ws.fichier_autorite("/api/autorite.cer")
+        self.assertEqual(mime, "application/pkix-cert")
+        self.assertIsNone(ws.fichier_autorite("/api/autre"))
+
+    def test_garde_hebergee(self):
+        import web_server as ws
+        base = {"Content-Type": "application/json", "Host": "signature.vercel.app"}
+        self.assertTrue(ws.origine_autorisee(base, None))
+        self.assertTrue(ws.origine_autorisee({**base, "Origin": "https://signature.vercel.app"}, None))
+        self.assertFalse(ws.origine_autorisee({**base, "Origin": "https://evil.example"}, None))
+        self.assertFalse(ws.origine_autorisee({**base, "Content-Type": "text/plain"}, None))
+        statut, r = ws.traiter("/api/trust", base, lambda n: b"{}", None)
+        self.assertEqual(statut, 404)

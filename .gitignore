@@ -3,3 +3,5 @@ __pycache__/
 .claude/
 cles_demo/cle_privee.pem
 *.key
+autorite/
+.vercel/

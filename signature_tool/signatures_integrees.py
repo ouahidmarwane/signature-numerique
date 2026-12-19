@@ -5,8 +5,8 @@ Une signature RSA brute (fichier .sig de crypto_core) ne dit pas QUI a signé :
 Windows et les lecteurs PDF exigent un certificat X.509, qui lie la clé
 publique à une identité. Ce module :
 
-    - crée un certificat X.509 auto-signé pour une clé RSA, l'exporte en .cer
-      et en .pfx (PKCS#12) ;
+    - fait émettre par l'autorité de la plateforme (module autorite) un
+      certificat X.509 pour une clé RSA, l'exporte en .cer et en .pfx (PKCS#12) ;
     - signe selon le format du fichier :
         * PDF                      -> signature PAdES intégrée au PDF
                                       (panneau « Signatures » d'Acrobat / Edge) ;
@@ -14,9 +14,9 @@ publique à une identité. Ce module :
                                       (onglet « Signatures numériques » de Windows) ;
         * tout autre fichier       -> signature CMS/PKCS#7 détachée (.p7s),
                                       un .txt n'ayant aucun endroit où la ranger ;
-    - analyse un fichier reçu et liste les signatures qu'il contient ;
-    - ajoute ou retire le certificat des certificats de confiance du compte
-      Windows (sans cela, toute signature auto-signée est « non approuvée »).
+    - analyse un fichier reçu et liste les signatures qu'il contient ; une
+      signature est approuvée si son certificat remonte à l'autorité de la
+      plateforme ou à une autorité reconnue du système.
 
 Le cœur mathématique reste le même que crypto_core : SHA-256 puis RSA.
 """
@@ -43,6 +43,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID, ObjectIdentifier
 
+from . import autorite
 from . import crypto_core as cc
 from . import revocation
 
@@ -78,26 +79,52 @@ def type_fichier(nom: str, donnees: bytes | None = None) -> str:
 # ---------------------------------------------------------------------------
 # Certificats
 # ---------------------------------------------------------------------------
+def _extensions_signataire(publique: rsa.RSAPublicKey) -> list:
+    """Usages d'un certificat de signataire : pas une autorité (CA=false), pas
+    d'« authentification serveur » ; il ne peut servir qu'à signer des fichiers."""
+    return [
+        (x509.BasicConstraints(ca=False, path_length=None), True),
+        (x509.KeyUsage(
+            digital_signature=True, content_commitment=True, key_encipherment=False,
+            data_encipherment=False, key_agreement=False, key_cert_sign=False,
+            crl_sign=False, encipher_only=False, decipher_only=False,
+        ), True),
+        (x509.ExtendedKeyUsage([
+            ExtendedKeyUsageOID.CODE_SIGNING,
+            ExtendedKeyUsageOID.EMAIL_PROTECTION,
+            OID_SIGNATURE_DOCUMENT,
+        ]), False),
+        (x509.SubjectKeyIdentifier.from_public_key(publique), False),
+    ]
+
+
 def creer_certificat(
     cle_privee: rsa.RSAPrivateKey,
     nom: str,
     organisation: str | None = None,
     jours: int = 3 * 365,
+    auto_signe: bool = False,
 ) -> x509.Certificate:
-    """Certificat auto-signé pour signer documents et code.
+    """Certificat de signature pour `cle_privee`.
 
-    Il n'est PAS une autorité (CA=false) et n'a pas l'usage « authentification
-    serveur » : même approuvé dans Windows, il ne peut servir qu'à signer des
-    fichiers, pas à intercepter des connexions HTTPS.
+    Par défaut il est émis (signé) par l'autorité de la plateforme : toute
+    signature faite avec est alors reconnue, et révocable. `auto_signe=True`
+    produit un certificat qui ne garantit rien (usage hors ligne, tests).
     """
     nom = (nom or "").strip() or "Signataire"
     attributs = [x509.NameAttribute(NameOID.COMMON_NAME, nom[:64])]
     if organisation:
         attributs.append(x509.NameAttribute(NameOID.ORGANIZATION_NAME, organisation[:64]))
     sujet = x509.Name(attributs)
-    maintenant = dt.datetime.now(dt.timezone.utc)
     publique = cle_privee.public_key()
-    return (
+    extensions = _extensions_signataire(publique)
+    if not auto_signe:
+        try:
+            return autorite.emettre(publique, extensions, sujet, jours)
+        except autorite.AutoriteIndisponible as e:
+            raise ErreurSignature(str(e)) from None
+    maintenant = dt.datetime.now(dt.timezone.utc)
+    b = (
         x509.CertificateBuilder()
         .subject_name(sujet)
         .issuer_name(sujet)
@@ -105,27 +132,11 @@ def creer_certificat(
         .serial_number(x509.random_serial_number())
         .not_valid_before(maintenant - dt.timedelta(hours=1))
         .not_valid_after(maintenant + dt.timedelta(days=jours))
-        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-        .add_extension(
-            x509.KeyUsage(
-                digital_signature=True, content_commitment=True, key_encipherment=False,
-                data_encipherment=False, key_agreement=False, key_cert_sign=False,
-                crl_sign=False, encipher_only=False, decipher_only=False,
-            ),
-            critical=True,
-        )
-        .add_extension(
-            x509.ExtendedKeyUsage([
-                ExtendedKeyUsageOID.CODE_SIGNING,
-                ExtendedKeyUsageOID.EMAIL_PROTECTION,
-                OID_SIGNATURE_DOCUMENT,
-            ]),
-            critical=False,
-        )
-        .add_extension(x509.SubjectKeyIdentifier.from_public_key(publique), critical=False)
-        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(publique), critical=False)
-        .sign(cle_privee, hashes.SHA256())
     )
+    for ext, critique in extensions:
+        b = b.add_extension(ext, critical=critique)
+    b = b.add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(publique), critical=False)
+    return b.sign(cle_privee, hashes.SHA256())
 
 
 def certificat_en_pem(cert: x509.Certificate) -> bytes:
@@ -176,7 +187,9 @@ def exporter_pfx(
             .hmac_hash(hashes.SHA256())
             .build(mot_de_passe.encode())
         )
-    return pkcs12.serialize_key_and_certificates(nom.encode(), cle_privee, cert, None, chiffrement)
+    # Joindre la racine de l'autorité : Windows et Acrobat reconstruisent ainsi la chaîne.
+    chaine = [autorite.certificat()] if autorite.est_emis_par_autorite(cert) else None
+    return pkcs12.serialize_key_and_certificates(nom.encode(), cle_privee, cert, chaine, chiffrement)
 
 
 def charger_pfx(donnees: bytes, mot_de_passe: str | None) -> tuple[rsa.RSAPrivateKey, x509.Certificate]:
@@ -218,51 +231,43 @@ def info_certificat(cert: x509.Certificate) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Confiance Windows (magasin de certificats de l'utilisateur)
+# Confiance
 # ---------------------------------------------------------------------------
 def racines_windows() -> list[bytes]:
-    """Certificats racines approuvés par Windows pour l'utilisateur courant (DER)."""
+    """Racines de confiance (DER) : système + autorité de la plateforme."""
     return [certificat_en_der(c) for c in revocation.racines()]
 
 
 def est_approuve(cert: x509.Certificate) -> bool:
-    return certificat_en_der(cert) in set(racines_windows())
+    """Vrai si le certificat remonte à une racine de confiance."""
+    if certificat_en_der(cert) in set(racines_windows()):
+        return True
+    try:
+        _chaine, approuvee = revocation.construire_chaine(cert, telecharger=False)
+    except Exception:  # noqa: BLE001
+        return False
+    return approuvee
 
 
-def _certutil(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["certutil", "-user", *args], capture_output=True, text=True,
-        timeout=180, creationflags=_SANS_FENETRE,
-    )
-
-
-def approuver(cert: x509.Certificate) -> bool:
-    """Ajoute le certificat aux racines de confiance et aux éditeurs approuvés
-    du compte Windows. Windows affiche une confirmation : retourne False si
-    l'utilisateur la refuse."""
-    if sys.platform != "win32":
-        raise ErreurSignature("Disponible uniquement sous Windows.")
-    if cert.subject != cert.issuer:
-        raise ErreurSignature("Seul un certificat auto-signé peut être approuvé ici.")
-    with tempfile.TemporaryDirectory() as d:
-        chemin = os.path.join(d, "certificat.cer")
-        with open(chemin, "wb") as f:
-            f.write(certificat_en_der(cert))
-        racine = _certutil("-addstore", "Root", chemin)
-        revocation.vider_cache_magasins()
-        if racine.returncode != 0 or not est_approuve(cert):
-            return False
-        _certutil("-addstore", "TrustedPublisher", chemin)
-    return True
-
-
-def retirer_confiance(cert: x509.Certificate) -> None:
-    if sys.platform != "win32":
-        raise ErreurSignature("Disponible uniquement sous Windows.")
-    empreinte = cert.fingerprint(hashes.SHA1()).hex()
-    _certutil("-delstore", "TrustedPublisher", empreinte)
-    _certutil("-delstore", "Root", empreinte)
-    revocation.vider_cache_magasins()
+def etat_confiance(cert: x509.Certificate) -> dict:
+    """Résumé affiché à côté de la clé active."""
+    if autorite.est_emis_par_autorite(cert):
+        rev = autorite.etat(cert)
+        if rev["etat"] == "revoque":
+            return {"etat": "revoque", "approuve": False,
+                    "detail": f"Certificat {rev['detail']} : ses signatures ne sont plus valides."}
+        return {"etat": "plateforme", "approuve": True,
+                "detail": "Émis par l'autorité de la plateforme : vos signatures sont reconnues "
+                          "et peuvent être révoquées en cas de compromission."}
+    if est_approuve(cert):
+        return {"etat": "reconnu", "approuve": True,
+                "detail": "Émis par une autorité de certification reconnue."}
+    if cert.subject == cert.issuer:
+        return {"etat": "auto_signe", "approuve": False,
+                "detail": "Certificat auto-signé : rien ne garantit l'identité du signataire. "
+                          "Créez une clé ici pour obtenir un certificat de l'autorité."}
+    return {"etat": "inconnu", "approuve": False,
+            "detail": "Émis par une autorité qui n'est pas reconnue ici."}
 
 
 # ---------------------------------------------------------------------------
@@ -278,9 +283,14 @@ def _signataire_pyhanko(cle: rsa.RSAPrivateKey, cert: x509.Certificate):
     cle_a = a_keys.PrivateKeyInfo.load(cle.private_bytes(
         serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
     ))
+    certs = [cert_a]
+    # La racine de l'autorité voyage avec la signature : un lecteur PDF peut
+    # reconstruire la chaîne (il ne l'approuvera que si la racine est installée).
+    if autorite.est_emis_par_autorite(cert):
+        certs.append(a_x509.Certificate.load(certificat_en_der(autorite.certificat())))
     return signers.SimpleSigner(
         signing_cert=cert_a, signing_key=cle_a,
-        cert_registry=SimpleCertificateStore.from_certs([cert_a]),
+        cert_registry=SimpleCertificateStore.from_certs(certs),
     )
 
 
@@ -401,11 +411,14 @@ def signer(
         base, ext = os.path.splitext(nom)
         return {"type": "pdf", "format": "PAdES (signature intégrée au PDF)",
                 "nom": f"{base}-signe{ext or '.pdf'}", "contenu": signer_pdf(donnees, cle, cert, motif)}
-    if t == "authenticode":
+    if t == "authenticode" and sys.platform == "win32":
         base, ext = os.path.splitext(nom)
         return {"type": "authenticode", "format": "Authenticode (signature intégrée, reconnue par Windows)",
                 "nom": f"{base}-signe{ext}", "contenu": signer_authenticode(donnees, nom, cle, cert)}
-    return {"type": "cms", "format": "CMS / PKCS#7 détachée",
+    fmt = "CMS / PKCS#7 détachée"
+    if t == "authenticode":  # serveur hors Windows : pas d'outil Authenticode
+        fmt += " (la signature intégrée Authenticode nécessite la version Windows locale)"
+    return {"type": "cms", "format": fmt,
             "nom": f"{nom}.p7s", "contenu": signer_cms(donnees, cle, cert)}
 
 
@@ -462,8 +475,9 @@ def _verdict(integre: bool, valide: bool, approuve: bool, revoc: dict | None = N
     if revoc and revoc.get("etat") == "revoque":
         return "revoque", f"Certificat révoqué : {revoc['detail']}"
     if not approuve:
-        return "non_approuve", ("Signature mathématiquement valide, mais le certificat n'est pas "
-                                "approuvé sur ce PC : l'identité du signataire n'est pas garantie.")
+        return "non_approuve", ("Signature mathématiquement valide, mais le certificat n'est émis "
+                                "ni par l'autorité de la plateforme ni par une autorité reconnue : "
+                                "l'identité du signataire n'est pas garantie.")
     return "valide", "Signature valide : fichier intact et signataire approuvé."
 
 

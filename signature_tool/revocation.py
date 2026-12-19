@@ -5,7 +5,8 @@ Une signature mathématiquement correcte ne suffit pas : il faut savoir si le
 certificat du signataire est encore digne de confiance.
 
     1. Chaîne : signataire -> autorités intermédiaires -> autorité racine (CA).
-       La chaîne est approuvée si elle aboutit à une racine du magasin Windows.
+       La chaîne est approuvée si elle aboutit à une racine reconnue : magasin
+       Windows (ou bundle du système ailleurs) et autorité de la plateforme.
        Les intermédiaires manquants sont téléchargés via l'extension
        « Authority Information Access » (caIssuers).
     2. Révocation de chaque certificat de la chaîne (sauf la racine) :
@@ -173,10 +174,32 @@ def vider_cache_magasins() -> None:
     _magasins.clear()
 
 
+def _bundle_systeme() -> tuple[x509.Certificate, ...]:
+    """Hors Windows (serveur Linux, Vercel…) : autorités racines du système ou de certifi."""
+    chemins = [ssl.get_default_verify_paths().cafile]
+    try:
+        import certifi
+        chemins.append(certifi.where())
+    except ImportError:
+        pass
+    for chemin in chemins:
+        if chemin:
+            try:
+                with open(chemin, "rb") as f:
+                    return tuple(x509.load_pem_x509_certificates(f.read()))
+            except (OSError, ValueError):
+                continue
+    return ()
+
+
 def _magasin(nom: str) -> tuple[x509.Certificate, ...]:
     """Certificats d'un magasin Windows, relus au plus toutes les 30 secondes."""
     if sys.platform != "win32":
-        return ()
+        if nom != "ROOT":
+            return ()
+        if nom not in _magasins:
+            _magasins[nom] = (time.time(), _bundle_systeme())
+        return _magasins[nom][1]
     if nom in _magasins and time.time() - _magasins[nom][0] < 30:
         return _magasins[nom][1]
     certs = []
@@ -193,8 +216,15 @@ def _magasin(nom: str) -> tuple[x509.Certificate, ...]:
     return _magasins[nom][1]
 
 
+def autorite_plateforme() -> x509.Certificate | None:
+    from . import autorite
+    return autorite.certificat()
+
+
 def racines() -> tuple[x509.Certificate, ...]:
-    return _magasin("ROOT")
+    """Racines de confiance : celles du système + l'autorité de la plateforme."""
+    ca = autorite_plateforme()
+    return _magasin("ROOT") + ((ca,) if ca is not None else ())
 
 
 def intermediaires() -> tuple[x509.Certificate, ...]:
@@ -371,6 +401,9 @@ def verifier_revocation(cert: x509.Certificate, emetteur: x509.Certificate | Non
     """OCSP d'abord (réponse à jour, légère), puis CRL en secours."""
     if emetteur is None:
         return {"etat": "inconnu", "detail": "autorité émettrice introuvable"}
+    if emetteur == autorite_plateforme():
+        from . import autorite
+        return autorite.etat(cert)  # liste tenue par la plateforme : réponse directe, sans réseau
     cle = (cert.serial_number, cert.issuer.rfc4514_string())
     if cle in _cache and time.time() - _cache[cle][0] < DUREE_CACHE:
         return _cache[cle][1]
@@ -415,7 +448,8 @@ def analyser_chaine(
         derniere = i == len(chaine) - 1
         role = "signataire" if i == 0 else ("racine" if derniere and _auto_signe(c) else "intermédiaire")
         if role == "racine":
-            rev = {"etat": "sans_objet", "detail": "autorité racine : sa confiance vient du magasin Windows"}
+            source = "l'autorité de la plateforme" if c == autorite_plateforme() else "le magasin du système"
+            rev = {"etat": "sans_objet", "detail": f"autorité racine : sa confiance vient de {source}"}
         else:
             rev = verifier_revocation(c, chaine[i + 1] if not derniere else None)
         elements.append(_element(c, role, approuvee and derniere, rev))
