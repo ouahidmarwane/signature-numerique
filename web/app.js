@@ -188,6 +188,12 @@ function comparer(elA, elB, a, b, valide) {
   }
 }
 
+/* ------------------------------------------------- onde dans le champ chiffré */
+function onde(el, ton = "laiton") {
+  const r = el.getBoundingClientRect();
+  dispatchEvent(new CustomEvent("chiffre:onde", { detail: { x: r.left + r.width / 2, y: r.top + r.height / 2, ton } }));
+}
+
 /* ------------------------------------------------------------ objets posés */
 function poser(el) {
   el.toggleAttribute("hidden", false); // marche aussi pour un <svg>
@@ -195,8 +201,11 @@ function poser(el) {
   void el.offsetWidth;
   el.classList.add("is-in");
   const sheet = el.closest(".sheet");
-  if (el.classList.contains("seal")) setTimeout(() => effet(sheet, "is-thump"), 320);
-  if (el.classList.contains("stamp")) setTimeout(() => effet(sheet, "is-shake"), 260);
+  if (el.classList.contains("seal")) setTimeout(() => { effet(sheet, "is-thump"); onde(el, el.id === "v-seal" ? "pos" : "laiton"); }, 320);
+  if (el.classList.contains("stamp")) setTimeout(() => {
+    effet(sheet, "is-shake");
+    onde(el, el.classList.contains("is-ambre") ? "laiton" : "neg");
+  }, 260);
 }
 function retirer(el) { el.toggleAttribute("hidden", true); el.classList.remove("is-in"); }
 function rafraichirFeuille(sheetEl) {
@@ -345,7 +354,7 @@ function cleVerification() {
 
 function majCle() {
   const c = etat.cle;
-  if (c && c.empreinte !== majCle.derniere) effet($(".side-card"), "is-lit");
+  if (c && c.empreinte !== majCle.derniere) { effet($(".side-card"), "is-lit"); onde($(".side-card")); }
   majCle.derniere = c?.empreinte;
   $("#side-empty").hidden = !!c;
   $("#side-filled").hidden = !c;
