@@ -39,8 +39,7 @@ EXTENSIONS = {".docx", ".docm", ".dotx", ".dotm", ".xlsx", ".xlsm", ".xltx", ".x
 DS = "http://www.w3.org/2000/09/xmldsig#"
 MDSSI = "http://schemas.openxmlformats.org/package/2006/digital-signature"
 RELS = "http://schemas.openxmlformats.org/package/2006/relationships"
-XADES = "http://uri.etsi.org/01903/v1.3.2#"
-NS = {"ds": DS, "mdssi": MDSSI, "xd": XADES}
+NS = {"ds": DS, "mdssi": MDSSI}
 
 T_RELATIONS = "http://schemas.openxmlformats.org/package/2006/RelationshipTransform"
 C14N = {
@@ -124,33 +123,39 @@ def _transformer_relations(octets: bytes, transform) -> etree._Element:
     return nouveau
 
 
-def _octets_reference(ref, doc, paquet: zipfile.ZipFile, parties: dict[str, str]) -> bytes:
-    """Octets couverts par une Reference, transformations appliquées."""
-    uri = ref.get("URI") or ""
-    transforms = [t for t in ref.findall("ds:Transforms/ds:Transform", NS)]
-    if uri.startswith("#"):
-        noeud = _par_id(doc, uri[1:])
-        algos = [t.get("Algorithm") for t in transforms if t.get("Algorithm") in C14N]
-        if len(algos) != len(transforms):
-            raise ErreurOffice("transformation non prise en charge")
-        return _c14n(noeud, algos[-1] if algos else next(iter(C14N)))
+def _octets_internes(uri: str, transforms: list, doc) -> bytes:
+    """Reference « #id » : l'élément désigné, canonicalisé."""
+    algos = [t.get("Algorithm") for t in transforms]
+    if any(a not in C14N for a in algos):
+        raise ErreurOffice("transformation non prise en charge")
+    return _c14n(_par_id(doc, uri[1:]), algos[-1] if algos else next(iter(C14N)))
+
+
+def _octets_partie(uri: str, transforms: list, paquet: zipfile.ZipFile, parties: dict[str, str]) -> bytes:
+    """Reference « /word/document.xml?ContentType=… » : la partie du paquet, transformée."""
     nom = unquote(uri.split("?", 1)[0]).lstrip("/").lower()
     if nom not in parties:
         raise ErreurOffice(f"partie signée absente : /{nom}")
-    octets = paquet.read(parties[nom])
-    noeud = None
+    octets, noeud = paquet.read(parties[nom]), None
     for t in transforms:
         algo = t.get("Algorithm")
         if algo == T_RELATIONS:
             noeud = _transformer_relations(octets, t)
-        elif algo in C14N:
-            octets = _c14n(noeud if noeud is not None else etree.fromstring(octets, _PARSEUR), algo)
-            noeud = None
-        else:
+            continue
+        if algo not in C14N:
             raise ErreurOffice(f"transformation non prise en charge : {algo}")
-    if noeud is not None:
-        octets = _c14n(noeud, next(iter(C14N)))
-    return octets
+        octets = _c14n(noeud if noeud is not None else etree.fromstring(octets, _PARSEUR), algo)
+        noeud = None
+    return _c14n(noeud, next(iter(C14N))) if noeud is not None else octets
+
+
+def _octets_reference(ref, doc, paquet: zipfile.ZipFile, parties: dict[str, str]) -> bytes:
+    """Octets couverts par une Reference, transformations appliquées."""
+    uri = ref.get("URI") or ""
+    transforms = list(ref.findall("ds:Transforms/ds:Transform", NS))
+    if uri.startswith("#"):
+        return _octets_internes(uri, transforms, doc)
+    return _octets_partie(uri, transforms, paquet, parties)
 
 
 def _reference_intacte(ref, doc, paquet, parties) -> bool:
@@ -177,7 +182,7 @@ def _signature_valide(cert: x509.Certificate, valeur: bytes, donnees: bytes, met
 
 def _date_signature(doc) -> dt.datetime | None:
     texte = doc.findtext(".//mdssi:SignatureTime/mdssi:Value", namespaces=NS) \
-        or doc.findtext(".//xd:SigningTime", namespaces=NS)
+        or doc.findtext(".//{*}SigningTime")  # XAdES, quelle que soit sa version
     if not texte:
         return None
     try:
@@ -187,12 +192,12 @@ def _date_signature(doc) -> dt.datetime | None:
     return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
 
 
-def _verifier_une(paquet: zipfile.ZipFile, parties: dict[str, str], nom: str) -> dict:
-    """{valide, integre, certificats (DER), date, algorithme, motif, problemes, parties_couvertes}"""
-    doc = etree.fromstring(paquet.read(nom), _PARSEUR)
-    sig = doc if doc.tag == f"{{{DS}}}Signature" else doc.find(".//ds:Signature", NS)
-    if sig is None:
-        raise ErreurOffice("aucun élément Signature")
+def _nom_partie(uri: str | None) -> str:
+    return unquote((uri or "").split("?", 1)[0]).lstrip("/").lower()
+
+
+def _signataire(sig) -> tuple[x509.Certificate | None, list[x509.Certificate], str]:
+    """(certificat dont la clé valide SignatureValue, tous les certificats, méthode)."""
     signed_info = sig.find("ds:SignedInfo", NS)
     if signed_info is None:
         raise ErreurOffice("SignedInfo absent")
@@ -203,35 +208,47 @@ def _verifier_une(paquet: zipfile.ZipFile, parties: dict[str, str], nom: str) ->
     methode = signed_info.find("ds:SignatureMethod", NS).get("Algorithm")
     canonique = _c14n(signed_info, signed_info.find("ds:CanonicalizationMethod", NS).get("Algorithm"))
     valeur = base64.b64decode("".join((sig.findtext("ds:SignatureValue", namespaces=NS) or "").split()))
-    signataire = next((c for c in certs if _signature_valide(c, valeur, canonique, methode)), None)
+    return next((c for c in certs if _signature_valide(c, valeur, canonique, methode)), None), certs, methode
 
-    problemes, couvertes = [], set()
-    objets_signes = []
-    for ref in signed_info.findall("ds:Reference", NS):
+
+def _controler(sig, doc, paquet, parties) -> tuple[list[str], set[str]]:
+    """Références modifiées, et parties du paquet couvertes par le Manifest signé."""
+    problemes, couvertes, objets_signes = [], set(), []
+    for ref in sig.find("ds:SignedInfo", NS).findall("ds:Reference", NS):
         if not _reference_intacte(ref, doc, paquet, parties):
             problemes.append(ref.get("URI"))
         if (ref.get("URI") or "").startswith("#"):
             objets_signes.append(_par_id(doc, ref.get("URI")[1:]))
     # Seul un Manifest situé dans un objet couvert par SignedInfo fait foi.
-    manifests = [m for o in objets_signes for m in o.iter(f"{{{DS}}}Manifest")]
-    if not manifests:
+    references = [r for o in objets_signes for m in o.iter(f"{{{DS}}}Manifest") for r in m.findall("ds:Reference", NS)]
+    if not references:
         raise ErreurOffice("aucune partie du document n'est couverte par la signature")
-    for ref in (r for m in manifests for r in m.findall("ds:Reference", NS)):
-        couvertes.add(unquote((ref.get("URI") or "").split("?", 1)[0]).lstrip("/").lower())
+    for ref in references:
+        couvertes.add(_nom_partie(ref.get("URI")))
         if not _reference_intacte(ref, doc, paquet, parties):
             problemes.append(ref.get("URI").split("?", 1)[0])
+    return problemes, couvertes
 
-    non_couvertes = sorted(
-        parties[p] for p in parties
-        if p not in couvertes and p != "[content_types].xml" and not p.startswith("_xmlsignatures/")
-        and not p.endswith("origin.sigs")
-    )
+
+def _hors_signature(p: str) -> bool:
+    """Parties qu'aucune signature Office ne couvre : signatures elles-mêmes, types de contenu."""
+    return p == "[content_types].xml" or p.startswith("_xmlsignatures/") or p.endswith("origin.sigs")
+
+
+def _verifier_une(paquet: zipfile.ZipFile, parties: dict[str, str], nom: str) -> dict:
+    """{valide, integre, problemes, non_couvertes, certificat, extras, date, algorithme, motif}"""
+    doc = etree.fromstring(paquet.read(nom), _PARSEUR)
+    sig = doc if doc.tag == f"{{{DS}}}Signature" else doc.find(".//ds:Signature", NS)
+    if sig is None:
+        raise ErreurOffice("aucun élément Signature")
+    signataire, certs, methode = _signataire(sig)
+    problemes, couvertes = _controler(sig, doc, paquet, parties)
     cert = signataire or certs[0]
     return {
         "valide": signataire is not None,
         "integre": not problemes,
         "problemes": problemes,
-        "non_couvertes": non_couvertes,
+        "non_couvertes": sorted(parties[p] for p in parties if p not in couvertes and not _hors_signature(p)),
         "certificat": cert,
         "extras": [c for c in certs if c is not cert],
         "date": _date_signature(doc),

@@ -987,89 +987,118 @@ function ligne(dl, terme, valeur, mono = false) {
 }
 const jour = (iso) => new Date(iso).toLocaleDateString("fr-FR", { day: "numeric", month: "short", year: "numeric" });
 
-function ficheSignature(sg, n) {
-  const c = sg.certificat || {};
-  const carte = elem("article", `insp-card st-${sg.statut}`);
-  const tete = elem("header", "ic-head");
-  const titre = elem("div", "ic-titre");
-  titre.append(elem("span", "ic-n", `Signature ${n}`), elem("h3", "", c.titulaire || "Signataire inconnu"));
-  tete.append(titre, elem("span", "ic-badge", LIBELLES[sg.statut] || sg.statut));
-  carte.append(tete, elem("p", "ic-msg", sg.message));
-  if (sg.avertissement) carte.append(elem("p", "ic-warn", sg.avertissement));
+function dateSignature(sg) {
+  if (sg.date) return formatDate(sg.date);
+  if (sg.horodatage) return formatDate(sg.horodatage);
+  return "Date non indiquée";
+}
+function emetteur(c) {
+  if (!c.emetteur) return "";
+  return c.auto_signe ? `${c.emetteur} (auto-signé)` : c.emetteur;
+}
 
-  const dl = elem("dl", "ic-grid");
+function ficheTete(sg, n) {
+  const tete = elem("header", "ic-head"), titre = elem("div", "ic-titre");
+  titre.append(elem("span", "ic-n", `Signature ${n}`), elem("h3", "", sg.certificat?.titulaire || "Signataire inconnu"));
+  tete.append(titre, elem("span", "ic-badge", LIBELLES[sg.statut] || sg.statut));
+  return tete;
+}
+function ficheDetails(sg) {
+  const c = sg.certificat || {}, dl = elem("dl", "ic-grid");
   ligne(dl, "Format", sg.format);
-  ligne(dl, "Signé le", sg.date ? formatDate(sg.date) : sg.horodatage ? formatDate(sg.horodatage) : "Date non indiquée");
+  ligne(dl, "Signé le", dateSignature(sg));
   ligne(dl, "Algorithme", sg.algorithme);
   ligne(dl, "Motif", sg.motif);
-  ligne(dl, "Émis par", c.emetteur && (c.auto_signe ? `${c.emetteur} (auto-signé)` : c.emetteur));
+  ligne(dl, "Émis par", emetteur(c));
   ligne(dl, "Validité du certificat", c.debut && `${jour(c.debut)} → ${jour(c.fin)}`);
   ligne(dl, "N° de série", c.serie, true);
   ligne(dl, "Empreinte (Windows)", c.empreinte_sha1, true);
   ligne(dl, "Couverture", sg.couverture);
-  carte.append(dl);
+  return dl;
+}
+function maillon(e) {
+  const rev = e.revocation?.etat;
+  const infos = [ROLES[e.role] || e.role, `jusqu'au ${jour(e.fin)}${e.expire ? " (expiré)" : ""}`];
+  if (e.racine_approuvee) infos.push("racine reconnue");
+  if (rev && rev !== "sans_objet") infos.push(`révocation : ${(REVOCATION[rev] || ["?"])[0]}`);
+  const li = elem("li", e.racine_approuvee ? "is-ok" : "");
+  li.append(elem("b", "", e.titulaire), elem("span", "", infos.join(" · ")));
+  return li;
+}
+function ficheRevocation(rv) {
+  const bloc = elem("div", `ic-rev rv-${rv.etat}`);
+  bloc.append(elem("b", "", `Révocation : ${(REVOCATION[rv.etat] || ["?"])[0]}`), elem("span", "", texteRevocation(rv)));
+  return bloc;
+}
 
+function ficheSignature(sg, n) {
+  const carte = elem("article", `insp-card st-${sg.statut}`);
+  carte.append(ficheTete(sg, n), elem("p", "ic-msg", sg.message));
+  if (sg.avertissement) carte.append(elem("p", "ic-warn", sg.avertissement));
+  carte.append(ficheDetails(sg));
   if (sg.chaine?.length) {
-    carte.append(elem("h4", "ic-sous", "Chaîne de certification"));
     const ol = elem("ol", "ic-chaine");
-    for (const e of sg.chaine) {
-      const li = elem("li", e.racine_approuvee ? "is-ok" : "");
-      li.append(elem("b", "", e.titulaire), elem("span", "", [ROLES[e.role] || e.role,
-        `jusqu'au ${jour(e.fin)}${e.expire ? " (expiré)" : ""}`,
-        e.racine_approuvee ? "racine reconnue" : "",
-        e.revocation?.etat && e.revocation.etat !== "sans_objet" ? `révocation : ${(REVOCATION[e.revocation.etat] || ["?"])[0]}` : ""]
-        .filter(Boolean).join(" · ")));
-      ol.append(li);
-    }
-    carte.append(ol);
+    sg.chaine.forEach((e) => ol.append(maillon(e)));
+    carte.append(elem("h4", "ic-sous", "Chaîne de certification"), ol);
   }
-  if (sg.revocation) {
-    const [lib] = REVOCATION[sg.revocation.etat] || ["?"];
-    const rv = elem("div", `ic-rev rv-${sg.revocation.etat}`);
-    rv.append(elem("b", "", `Révocation : ${lib}`), elem("span", "", texteRevocation(sg.revocation)));
-    carte.append(rv);
-  }
+  if (sg.revocation) carte.append(ficheRevocation(sg.revocation));
   return carte;
 }
 
+const TON_VERDICT = { valide: "ok", aucune: "", non_approuve: "warn", a_completer: "warn", cle_requise: "warn" };
+function resumeInspection(sigs) {
+  const v = verdictGlobal(sigs), n = sigs.length;
+  if (v === "aucune") return ["", "Aucune signature trouvée"];
+  return [TON_VERDICT[v] ?? "err", `${n} signature${n > 1 ? "s" : ""} · statut global : ${LIBELLES[v]}`];
+}
+
+async function corpsInspection(doc, sigF) {
+  const corps = { fichier: await lireBase64(doc), nom: doc.name };
+  if (sigF) Object.assign(corps, { signature_fichier: await lireBase64(sigF), nom_signature: sigF.name });
+  return corps;
+}
+
+function afficherInspection(r) {
+  const res = $("#insp-results");
+  $("#insp-doc").hidden = false;
+  $("#insp-taille").textContent = formatTaille(r.taille);
+  $("#insp-nb").textContent = String(r.signatures.length);
+  $("#insp-sha").textContent = r.sha256;
+  res.textContent = "";
+  r.signatures.forEach((sg, k) => res.append(ficheSignature(sg, k + 1)));
+  for (const rq of r.remarques) res.append(elem("p", "insp-note", rq));
+  statut($("#insp-status"), ...resumeInspection(r.signatures));
+}
+
 async function inspecter(fichiers) {
-  const sigF = fichiers.find((f) => EXT_SIGNATURE.test(f.name) && fichiers.length > 1);
+  const sigF = fichiers.length > 1 ? fichiers.find((f) => EXT_SIGNATURE.test(f.name)) : undefined;
   const doc = fichiers.find((f) => f !== sigF);
-  const res = $("#i-results");
   if (!doc) return;
-  if (fichiers.some((f) => f.size > TAILLE_MAX)) { statut($("#i-status"), "err", "Fichier trop volumineux (48 Mo maximum)"); return; }
-  afficherDepot($("#i-drop"), $("#i-drop-title"), $("#i-drop-meta"), doc.name,
-    sigF ? `${formatTaille(doc.size)} · avec ${sigF.name}` : formatTaille(doc.size));
-  statut($("#i-status"), "", "Lecture des signatures et contrôle des certificats…");
+  if (fichiers.some((f) => f.size > TAILLE_MAX)) { statut($("#insp-status"), "err", "Fichier trop volumineux (48 Mo maximum)"); return; }
+  const meta = sigF ? `${formatTaille(doc.size)} · avec ${sigF.name}` : formatTaille(doc.size);
+  afficherDepot($("#insp-drop"), $("#insp-drop-title"), $("#insp-drop-meta"), doc.name, meta);
+  statut($("#insp-status"), "", "Lecture des signatures et contrôle des certificats…");
+  const res = $("#insp-results");
   res.classList.add("is-busy");
   try {
-    const corps = { fichier: await lireBase64(doc), nom: doc.name };
-    if (sigF) Object.assign(corps, { signature_fichier: await lireBase64(sigF), nom_signature: sigF.name });
-    const r = await api("analyze", corps);
-    $("#i-doc").hidden = false;
-    $("#i-taille").textContent = formatTaille(r.taille);
-    $("#i-nb").textContent = String(r.signatures.length);
-    $("#i-sha").textContent = r.sha256;
-    res.textContent = "";
-    r.signatures.forEach((sg, k) => res.append(ficheSignature(sg, k + 1)));
-    for (const rq of r.remarques) res.append(elem("p", "insp-note", rq));
-    const v = verdictGlobal(r.signatures);
-    const ton = v === "valide" ? "ok" : ["non_approuve", "a_completer", "cle_requise"].includes(v) ? "warn" : v === "aucune" ? "" : "err";
-    statut($("#i-status"), ton, v === "aucune" ? "Aucune signature trouvée"
-      : `${r.signatures.length} signature${r.signatures.length > 1 ? "s" : ""} · statut global : ${LIBELLES[v]}`);
+    afficherInspection(await api("analyze", await corpsInspection(doc, sigF)));
     marquerEtape("inspecter", true);
   } catch (e) {
-    statut($("#i-status"), "err", e.message);
+    statut($("#insp-status"), "err", e.message);
   } finally {
     res.classList.remove("is-busy");
   }
 }
 
 function brancherInspecter() {
-  const zone = $("#i-drop"), input = $("#i-file");
+  const zone = $("#insp-drop"), input = $("#insp-file");
   ["dragenter", "dragover"].forEach((t) => zone.addEventListener(t, () => zone.classList.add("is-over")));
   ["dragleave", "drop"].forEach((t) => zone.addEventListener(t, () => zone.classList.remove("is-over")));
-  input.addEventListener("change", () => { const f = [...input.files]; input.value = ""; if (f.length) inspecter(f); });
+  input.addEventListener("change", () => {
+    const f = [...input.files];
+    input.value = "";
+    if (f.length) void inspecter(f); // les erreurs sont affichées par inspecter()
+  });
 }
 
 /* ------------------------------------------------------------------ démarrage */
