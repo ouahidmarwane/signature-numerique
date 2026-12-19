@@ -49,7 +49,7 @@
   let t0 = performance.now(), dernier = 0;
   let formulesPos = [];
 
-  const alea = () => HEX[(Math.random() * 16) | 0];
+  const alea = () => HEX[Math.trunc(Math.random() * 16)];
   const mono = `400 12px "JetBrains Mono", ui-monospace, Consolas, monospace`;
   const serif = `italic 400 19px "Newsreader", Georgia, serif`;
 
@@ -88,16 +88,39 @@
     bctx.font = mono; bctx.textBaseline = "middle"; bctx.fillStyle = "rgba(237, 237, 237, .05)";
     for (let i = 0; i < car.length; i++) if (!vide[i] && car[i] !== " ") cellule(bctx, i);
   }
-  function cellule(c, i) { c.fillText(car[i], (i % cols) * CW + 3, ((i / cols) | 0) * CH + CH / 2); }
+  function cellule(c, i) { c.fillText(car[i], (i % cols) * CW + 3, Math.trunc(i / cols) * CH + CH / 2); }
   function changer(i) {
     if (vide[i] || car[i] === " ") return;
     car[i] = alea();
-    const x = (i % cols) * CW, y = ((i / cols) | 0) * CH;
+    const x = (i % cols) * CW, y = Math.trunc(i / cols) * CH;
     bctx.clearRect(x, y, CW, CH);
     cellule(bctx, i);
   }
 
   // ---------------------------------------------------------------- dessin
+  const ligne = (i) => Math.trunc(i / cols);
+  const muette = (i) => vide[i] || car[i] === " ";
+  const centreX = (c) => c * CW + 7;
+  const centreY = (l) => l * CH + CH / 2;
+
+  // Copie une cellule de la couche pâle vers le canevas.
+  function copierCellule(i) {
+    const x = (i % cols) * CW, y = ligne(i) * CH;
+    ctx.drawImage(base, x * dpr, y * dpr, CW * dpr, CH * dpr, x, y, CW, CH);
+  }
+
+  // Parcourt les cellules d'un carré de rayon `r` autour de (x, y).
+  function autour(x, y, r, fn) {
+    const cMin = Math.max(0, Math.floor((x - r) / CW)), cMax = Math.min(cols - 1, Math.ceil((x + r) / CW));
+    const lMin = Math.max(0, Math.floor((y - r) / CH)), lMax = Math.min(rows - 1, Math.ceil((y + r) / CH));
+    for (let l = lMin; l <= lMax; l++) {
+      for (let c = cMin; c <= cMax; c++) {
+        const i = l * cols + c;
+        if (!muette(i)) fn(i, Math.hypot(centreX(c) - x, centreY(l) - y), c, l);
+      }
+    }
+  }
+
   function dessiner(maintenant) {
     const t = (maintenant - t0) / 1000;
     const intro = reduit ? 1 : Math.min(1, t / 1.6);
@@ -105,100 +128,109 @@
 
     mesurer();
     cercle(t, intro);
+    if (intro < 1) ouverture(t); else ctx.drawImage(base, 0, 0, W, H);
+    if (!reduit && intro >= 1) vivre();
+    propagerOndes(t);
+    const vues = lampe();
+    dessinerChaudes(vues);
+    dessinerFormules(t);
+  }
 
-    // Ouverture : chaque cellule se fixe quand le balayage la dépasse.
-    if (intro < 1) {
-      ctx.font = mono; ctx.textBaseline = "middle";
-      for (let i = 0; i < car.length; i++) {
-        if (vide[i] || car[i] === " ") continue;
-        const col = i % cols, fixe = .1 + (col / cols) * 1.1 + ((i * 7919) % 97) / 97 * .3;
-        if (t < fixe && !abriter(col * CW + 7, ((i / cols) | 0) * CH + CH / 2)) {
-          ctx.fillStyle = `rgba(201, 164, 92, ${.1 + .14 * Math.min(1, (fixe - t) * 3)})`;
-          ctx.fillText(alea(), col * CW + 3, ((i / cols) | 0) * CH + CH / 2);
-        } else if (t >= fixe && t - fixe < .45) {
-          ctx.globalAlpha = Math.min(1, (t - fixe) / .2);
-          ctx.drawImage(base, col * CW * dpr, ((i / cols) | 0) * CH * dpr, CW * dpr, CH * dpr,
-            col * CW, ((i / cols) | 0) * CH, CW, CH);
-          ctx.globalAlpha = 1;
-          chaleur[i] = Math.max(chaleur[i], .9 * (1 - (t - fixe) / .45));
-        } else {
-          ctx.drawImage(base, col * CW * dpr, ((i / cols) | 0) * CH * dpr, CW * dpr, CH * dpr,
-            col * CW, ((i / cols) | 0) * CH, CW, CH);
-        }
-      }
+  // Ouverture : chaque cellule se fixe quand le balayage la dépasse.
+  function ouverture(t) {
+    ctx.font = mono; ctx.textBaseline = "middle";
+    for (let i = 0; i < car.length; i++) {
+      if (!muette(i)) ouvrirCellule(i, t);
+    }
+  }
+  function ouvrirCellule(i, t) {
+    const col = i % cols, y = centreY(ligne(i));
+    const fixe = .1 + (col / cols) * 1.1 + ((i * 7919) % 97) / 97 * .3;
+    if (t < fixe) {
+      if (abriter(centreX(col), y)) { copierCellule(i); return; }
+      ctx.fillStyle = `rgba(201, 164, 92, ${.1 + .14 * Math.min(1, (fixe - t) * 3)})`;
+      ctx.fillText(alea(), col * CW + 3, y);
+      return;
+    }
+    const age = t - fixe;
+    if (age < .45) {
+      ctx.globalAlpha = Math.min(1, age / .2);
+      copierCellule(i);
+      ctx.globalAlpha = 1;
+      chaleur[i] = Math.max(chaleur[i], .9 * (1 - age / .45));
     } else {
-      ctx.drawImage(base, 0, 0, W, H);
+      copierCellule(i);
     }
+  }
 
-    // Le champ vit : quelques empreintes se recalculent, très lentement.
-    if (!reduit && intro >= 1) {
-      const n = Math.max(1, (car.length * .0016) | 0);
-      for (let k = 0; k < n; k++) {
-        const i = (Math.random() * car.length) | 0;
-        if (vide[i] || car[i] === " ") continue;
-        changer(i); chaleur[i] = Math.max(chaleur[i], .55);
-      }
+  // Le champ vit : quelques empreintes se recalculent, très lentement.
+  function vivre() {
+    const n = Math.max(1, Math.trunc(car.length * .0016));
+    for (let k = 0; k < n; k++) {
+      const i = Math.trunc(Math.random() * car.length);
+      if (muette(i)) continue;
+      changer(i); chaleur[i] = Math.max(chaleur[i], .55);
     }
+  }
 
-    // Ondes des événements cryptographiques.
-    const vitesse = 760, bande = 70;
-    ondes = ondes.filter((o) => (t - o.t) * vitesse < Math.hypot(W, H) + bande);
+  // Ondes des événements cryptographiques.
+  const VITESSE = 760, BANDE = 70;
+  function propagerOndes(t) {
+    ondes = ondes.filter((o) => (t - o.t) * VITESSE < Math.hypot(W, H) + BANDE);
     for (const o of ondes) {
-      const r = (t - o.t) * vitesse;
-      const r0 = Math.max(0, r - bande), r1 = r + bande;
-      const cMin = Math.max(0, Math.floor((o.x - r1) / CW)), cMax = Math.min(cols - 1, Math.ceil((o.x + r1) / CW));
-      const lMin = Math.max(0, Math.floor((o.y - r1) / CH)), lMax = Math.min(rows - 1, Math.ceil((o.y + r1) / CH));
-      for (let l = lMin; l <= lMax; l++) for (let c = cMin; c <= cMax; c++) {
-        const i = l * cols + c;
-        if (vide[i] || car[i] === " ") continue;
-        const d = Math.hypot(c * CW + 7 - o.x, l * CH + CH / 2 - o.y);
-        if (d < r0 || d > r1) continue;
+      const r = (t - o.t) * VITESSE;
+      const r0 = Math.max(0, r - BANDE), r1 = r + BANDE;
+      autour(o.x, o.y, r1, (i, d) => {
+        if (d < r0 || d > r1) return;
         if (Math.abs(d - r) < 7) changer(i);
-        chaleur[i] = Math.max(chaleur[i], 1 - Math.abs(d - r) / bande);
-      }
+        chaleur[i] = Math.max(chaleur[i], 1 - Math.abs(d - r) / BANDE);
+      });
     }
+  }
 
-    // Lampe : le pointeur révèle les chiffres.
-    ptr.x += (ptr.tx - ptr.x) * (reduit ? 1 : .18);
-    ptr.y += (ptr.ty - ptr.y) * (reduit ? 1 : .18);
+  // Lampe : le pointeur révèle les chiffres. Renvoie les cellules dessinées.
+  function lampe() {
+    const lissage = reduit ? 1 : .18;
+    ptr.x += (ptr.tx - ptr.x) * lissage;
+    ptr.y += (ptr.ty - ptr.y) * lissage;
     ctx.font = mono; ctx.textBaseline = "middle";
     const vues = new Set();
-    if (ptr.actif) {
-      const cMin = Math.max(0, Math.floor((ptr.x - LAMPE) / CW)), cMax = Math.min(cols - 1, Math.ceil((ptr.x + LAMPE) / CW));
-      const lMin = Math.max(0, Math.floor((ptr.y - LAMPE) / CH)), lMax = Math.min(rows - 1, Math.ceil((ptr.y + LAMPE) / CH));
-      for (let l = lMin; l <= lMax; l++) for (let c = cMin; c <= cMax; c++) {
-        const i = l * cols + c;
-        if (vide[i] || car[i] === " ") continue;
-        const d = Math.hypot(c * CW + 7 - ptr.x, l * CH + CH / 2 - ptr.y);
-        if (d > LAMPE || abriter(c * CW + 7, l * CH + CH / 2)) continue;
-        const k = (1 - d / LAMPE) ** 2;
-        const h = chaleur[i];
-        ctx.fillStyle = `rgba(${mix(k, h)}, ${(.05 + .3 * k + .2 * h).toFixed(3)})`;
-        cellule(ctx, i);
-        vues.add(i);
-      }
-    }
+    if (!ptr.actif) return vues;
+    autour(ptr.x, ptr.y, LAMPE, (i, d, c, l) => {
+      if (d > LAMPE || abriter(centreX(c), centreY(l))) return;
+      const k = (1 - d / LAMPE) ** 2;
+      const h = chaleur[i];
+      ctx.fillStyle = `rgba(${mix(k, h)}, ${(.05 + .3 * k + .2 * h).toFixed(3)})`;
+      cellule(ctx, i);
+      vues.add(i);
+    });
+    return vues;
+  }
 
-    // Cellules encore chaudes (recalculées ou touchées par une onde).
-    const ton = ondes.length ? COULEURS[ondes[ondes.length - 1].ton] || COULEURS.laiton : COULEURS.laiton;
+  // Cellules encore chaudes (recalculées ou touchées par une onde).
+  function dessinerChaudes(vues) {
+    const ton = COULEURS[ondes.at(-1)?.ton] || COULEURS.laiton;
     chaudes = 0;
     for (let i = 0; i < chaleur.length; i++) {
       const h = chaleur[i];
       if (h <= .01) { chaleur[i] = 0; continue; }
       chaudes++;
-      if (!vues.has(i) && !abriter((i % cols) * CW + 7, ((i / cols) | 0) * CH + CH / 2)) {
+      if (!vues.has(i) && !abriter(centreX(i % cols), centreY(ligne(i)))) {
         ctx.fillStyle = `rgba(${ton[0]}, ${ton[1]}, ${ton[2]}, ${(h * .32).toFixed(3)})`;
         cellule(ctx, i);
       }
       chaleur[i] = reduit ? 0 : h * .93;
     }
+  }
 
-    // Formules, révélées par la lampe.
+  // Formules, révélées par la lampe.
+  function dessinerFormules(t) {
     ctx.font = serif; ctx.textBaseline = "alphabetic";
     const fF = reduit ? 1 : Math.min(1, Math.max(0, (t - .9) / .8));
+    const portee = LAMPE * 1.3;
     for (const f of formulesPos) {
       const d = ptr.actif ? Math.hypot(f.x + f.w / 2 - ptr.x, f.y - 6 - ptr.y) : Infinity;
-      const k = d < LAMPE * 1.3 ? (1 - d / (LAMPE * 1.3)) ** 2 : 0;
+      const k = d < portee ? (1 - d / portee) ** 2 : 0;
       ctx.fillStyle = `rgba(214, 190, 140, ${(fF * (.09 + .42 * k)).toFixed(3)})`;
       ctx.fillText(f.t, f.x, f.y);
     }
@@ -234,7 +266,7 @@
       return { l: r.left - 10, r: r.right + 10, t: r.top - 6, b: r.bottom + 6 };
     });
     const cle = [g.cx, g.cy, g.R].map(Math.round).join();
-    if (geo && geo.cle === cle) return;
+    if (geo?.cle === cle) return;
     g.cle = cle;
     geo = g;
     // la légende réserve sa place dans la grille
@@ -328,6 +360,6 @@
 
   // Les polices doivent être prêtes pour mesurer les formules.
   const demarrer = () => { taille(); t0 = performance.now(); demander(); };
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(demarrer);
+  if ("fonts" in document) document.fonts.ready.then(demarrer, demarrer);
   else demarrer();
 })();
