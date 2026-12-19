@@ -19,6 +19,7 @@ import os
 import threading
 import traceback
 import webbrowser
+from urllib.parse import urlsplit
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 from signature_tool import crypto_core as cc
@@ -340,7 +341,11 @@ class Gestionnaire(SimpleHTTPRequestHandler):
         if hote not in (f"127.0.0.1:{port}", f"localhost:{port}"):
             return False
         origine = self.headers.get("Origin")
-        return origine is None or origine == f"http://{hote}"
+        if origine is None:
+            return True
+        # Le serveur local écoute en clair : l'origine attendue est donc en « http ».
+        url = urlsplit(origine)
+        return url.scheme == "http" and url.netloc == hote and not url.path
 
     def do_POST(self) -> None:  # noqa: N802 (nom imposé par http.server)
         route = ROUTES.get(self.path)
