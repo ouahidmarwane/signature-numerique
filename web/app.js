@@ -284,7 +284,7 @@ function brancherLampe(stage) {
 
 /* ------------------------------------------------------------------ navigation */
 const VUES = ["cles", "signer", "verifier"];
-function aller(vue) {
+function aller(vue, instantane = false) {
   if (!VUES.includes(vue)) vue = "cles";
   $$(".nav-item").forEach((b) => {
     if (b.dataset.view === vue) b.setAttribute("aria-current", "page");
@@ -293,7 +293,7 @@ function aller(vue) {
   $$(".view").forEach((v) => {
     const actif = v.id === `view-${vue}`;
     v.hidden = !actif;
-    if (actif && !reduit) { v.classList.remove("is-enter"); void v.offsetWidth; v.classList.add("is-enter"); }
+    if (actif && !reduit && !instantane) { v.classList.remove("is-enter"); void v.offsetWidth; v.classList.add("is-enter"); }
   });
   history.replaceState(null, "", `#${vue}`);
 }
@@ -385,8 +385,10 @@ const TITRE_CERT = {
 function majConfiance() {
   const c = etat.cle;
   const champ = $("#k-trust-field");
+  const etaitCache = champ.hidden;
   champ.hidden = !(c && c.certificat);
   if (champ.hidden) return;
+  if (etaitCache) effet(champ, "is-reveal");
   const e = c.confiance?.etat || (c.approuve ? "reconnu" : "inconnu");
   $("#k-trust").classList.toggle("is-set", !!c.approuve);
   $("#k-trust-title").textContent = TITRE_CERT[e];
@@ -727,6 +729,7 @@ function appliquerSignature(nom, b64, texte, relancer = true) {
   v.jeton++;
   afficherDepot($("#v-sig-drop"), $("#v-sig-title"), $("#v-sig-meta"), nom,
     legacy ? "RSA-PSS · sans certificat" : "CMS / PKCS#7 · avec certificat");
+  if (legacy && $("#v-key-field").hidden) effet($("#v-key-field"), "is-reveal");
   $("#v-key-field").hidden = !legacy;
   $("#v-label-b").hidden = !legacy;
   $("#v-grid-b").hidden = !legacy;
@@ -936,7 +939,7 @@ function demarrer() {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.target.closest("input, textarea, select")) return;
     const i = ["1", "2", "3"].indexOf(e.key);
-    if (i >= 0) aller(VUES[i]);
+    if (i >= 0) aller(VUES[i], true); // raccourci clavier : changement immédiat, sans animation
   });
 
   // Empêche le navigateur d'ouvrir un fichier lâché à côté d'une zone de dépôt.
