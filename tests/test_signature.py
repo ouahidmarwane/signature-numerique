@@ -330,10 +330,26 @@ class TestSignaturesIntegrees(unittest.TestCase):
         self.assertEqual(r["signatures"], [])
         self.assertTrue(r["remarques"])
 
+    def _p7s(self, donnees, nom):
+        """Signature détachée (ancien format, toujours vérifiable)."""
+        return {"contenu": self.si.signer_cms(donnees, self.cle, self.cert), "nom": f"{nom}.p7s"}
+
+    def test_p7m_contient_document_et_signature(self):
+        import base64
+        txt = b"Contrat : Alice paie 100 euros a Bob.\n"
+        r = self.si.signer(txt, "contrat.txt", self.cle, self.cert, catalogue=False)
+        self.assertEqual((r["type"], r["nom"]), ("p7m", "contrat.txt.p7m"))
+        with self._approuve():
+            ok = self.si.analyser(r["contenu"], r["nom"])
+            ko = self.si.analyser(r["contenu"].replace(b"100", b"900"), r["nom"])
+        self.assertEqual(ok["signatures"][0]["statut"], "valide")
+        self.assertEqual(ok["document"]["nom"], "contrat.txt")
+        self.assertEqual(base64.b64decode(ok["document"]["contenu"]), txt)
+        self.assertEqual(ko["signatures"][0]["statut"], "modifie")
+
     def test_cms_detachee(self):
         txt = b"Contrat : Alice paie 100 euros a Bob.\n"
-        p7s = self.si.signer(txt, "contrat.txt", self.cle, self.cert)
-        self.assertEqual(p7s["nom"], "contrat.txt.p7s")
+        p7s = self._p7s(txt, "contrat.txt")
         with self._approuve():
             ok = self.si.analyser(txt, "contrat.txt", p7s["contenu"], p7s["nom"])
             ko = self.si.analyser(txt.replace(b"100", b"900"), "contrat.txt", p7s["contenu"], p7s["nom"])
@@ -342,24 +358,24 @@ class TestSignaturesIntegrees(unittest.TestCase):
         self.assertEqual(ko["signatures"][0]["statut"], "modifie")
 
     def test_p7s_d_un_autre_fichier(self):
-        p7s = self.si.signer(b"contenu de test", "test.txt", self.cle, self.cert)
+        p7s = self._p7s(b"contenu de test", "test.txt")
         r = self.si.analyser(b"un autre document", "portfolio.docx", p7s["contenu"], p7s["nom"])
         self.assertEqual(r["signatures"][0]["statut"], "autre_fichier")
         self.assertIn("test.txt", r["signatures"][0]["message"])
 
     def test_p7s_meme_nom_contenu_modifie(self):
-        p7s = self.si.signer(b"contenu de test", "test.txt", self.cle, self.cert)
+        p7s = self._p7s(b"contenu de test", "test.txt")
         r = self.si.analyser(b"contenu modifie", "test.txt", p7s["contenu"], p7s["nom"])
         self.assertEqual(r["signatures"][0]["statut"], "modifie")
 
     def test_p7s_fichier_renomme(self):
-        p7s = self.si.signer(b"contenu de test", "test.txt", self.cle, self.cert)
+        p7s = self._p7s(b"contenu de test", "test.txt")
         r = self.si.analyser(b"contenu de test", "copie.txt", p7s["contenu"], p7s["nom"])
         self.assertEqual(r["signatures"][0]["statut"], "non_approuve")
         self.assertIn("renommé", r["signatures"][0]["avertissement"])
 
     def test_p7s_seul(self):
-        p7s = self.si.signer(b"x", "a.txt", self.cle, self.cert)["contenu"]
+        p7s = self._p7s(b"x", "a.txt")["contenu"]
         r = self.si.analyser(p7s, "a.txt.p7s")
         self.assertEqual(r["signatures"][0]["statut"], "a_completer")
         self.assertEqual(r["signatures"][0]["certificat"]["titulaire"], "Alice Test")
@@ -418,11 +434,12 @@ class TestSignaturesIntegrees(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "win32", "Catalogues Windows")
     def test_catalogue_docx_signe_par_le_certificat(self):
         import subprocess
-        docx = b"PK\x03\x04 faux docx pour le test"
+        with open(os.path.join(TestOffice.DOSSIER, "hello-world-signed.docx"), "rb") as f:
+            docx = f.read()
         r = self.si.signer(docx, "rapport.docx", self.cle, self.cert)
-        self.assertEqual(r["type"], "cms")
-        self.assertEqual(self._catalogue_couvre(r["catalogue"], "rapport.docx", docx), "Valid")
-        self.assertNotEqual(self._catalogue_couvre(r["catalogue"], "rapport.docx", docx + b"!"), "Valid")
+        self.assertEqual((r["type"], r["nom"]), ("office", "rapport-signe.docx"))
+        self.assertEqual(self._catalogue_couvre(r["catalogue"], r["nom"], r["contenu"]), "Valid")
+        self.assertNotEqual(self._catalogue_couvre(r["catalogue"], "rapport.docx", docx), "Valid")
         d = tempfile.mkdtemp()
         try:
             cat = os.path.join(d, "c.cat")
@@ -791,6 +808,85 @@ class TestVercel(unittest.TestCase):
         self.assertIsNone(f("/inexistant.js"))
 
 
+class TestAuthenticodePE(unittest.TestCase):
+    """Authenticode des exécutables produit en Python (plateforme hébergée, hors Windows)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import warnings
+        warnings.simplefilter("ignore")
+        from signature_tool import authenticode, signatures_integrees as si
+        cls.ac, cls.si = authenticode, si
+        cls.cle = cc.generer_cles(2048)
+        cls.cert = si.creer_certificat(cls.cle, "Paul Programme")
+        try:  # petits exécutables non signés livrés avec pip (PE32 et PE32+)
+            import pip._vendor.distlib as distlib
+            dossier = os.path.dirname(distlib.__file__)
+            cls.exes = {f: open(os.path.join(dossier, f), "rb").read() for f in ("t32.exe", "t64.exe")}
+        except (ImportError, OSError):
+            cls.exes = {}
+
+    def setUp(self):
+        if not self.exes:
+            self.skipTest("exécutables d'exemple de pip introuvables")
+
+    def test_signer_puis_verifier(self):
+        for nom, exe in self.exes.items():
+            self.assertIsNone(self.ac.lire(exe))
+            signe = self.ac.signer_pe(exe, self.cle, self.cert, [autorite.certificat()])
+            s = self.ac.lire(signe)
+            self.assertTrue(s["integre"] and s["valide"], nom)
+            self.assertEqual(s["certificat"], self.cert)
+            self.assertTrue(self.ac.lire(self.ac.signer_pe(signe, self.cle, self.cert))["valide"])  # re-signature
+            altere = bytearray(signe)
+            altere[3000] ^= 1
+            self.assertFalse(self.ac.lire(bytes(altere))["integre"])
+            self.assertEqual(self.si._analyser_pe(signe)[0][0]["statut"], "valide")
+            self.assertEqual(self.si._analyser_pe(bytes(altere))[0][0]["statut"], "modifie")
+
+    def test_signer_hors_windows(self):
+        from unittest import mock
+        with mock.patch.object(self.si, "SOUS_WINDOWS", False):
+            r = self.si.signer(self.exes["t64.exe"], "outil.exe", self.cle, self.cert, catalogue=False)
+            self.assertEqual((r["type"], r["nom"]), ("authenticode", "outil-signe.exe"))
+            a = self.si.analyser(r["contenu"], r["nom"])
+            self.assertEqual(a["signatures"][0]["statut"], "valide")
+            self.assertEqual(self.si.signer(b"Write-Output 1", "s.ps1", self.cle, self.cert,
+                                            catalogue=False)["type"], "p7m")
+        with self.assertRaises(self.ac.ErreurPE):
+            self.ac.signer_pe(b"MZ pas un exe" + bytes(80), self.cle, self.cert)
+
+    @unittest.skipUnless(sys.platform == "win32", "contrôle par Windows lui-même")
+    def test_windows_reconnait_la_signature(self):
+        import subprocess
+        d = tempfile.mkdtemp()
+        try:
+            signe = self.ac.signer_pe(self.exes["t64.exe"], self.cle, self.cert, [autorite.certificat()])
+            altere = bytearray(signe)
+            altere[3000] ^= 1
+            for nom, octets in (("signe.exe", signe), ("altere.exe", bytes(altere))):
+                with open(os.path.join(d, nom), "wb") as f:
+                    f.write(octets)
+            script = ("foreach($f in 'signe.exe','altere.exe'){ $s = Get-AuthenticodeSignature -LiteralPath "
+                      "(Join-Path $env:D $f); '{0}|{1}' -f $s.Status, $s.SignerCertificate.Subject }")
+            sortie = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                                    capture_output=True, text=True, timeout=120,
+                                    env={**os.environ, "D": d}).stdout.splitlines()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        # Racine de l'autorité non installée sur ce PC : « UnknownError » (racine non approuvée), pas une erreur de format.
+        self.assertTrue(sortie[0].startswith(("Valid|CN=Paul", "UnknownError|CN=Paul")), sortie)
+        self.assertTrue(sortie[1].startswith("HashMismatch|"))
+
+    @unittest.skipUnless(sys.platform == "win32", "python.exe signé par la PSF sous Windows")
+    def test_lit_une_vraie_signature(self):
+        with open(sys.executable, "rb") as f:
+            s = self.ac.lire(f.read())
+        if s is None:
+            self.skipTest("python.exe non signé")
+        self.assertTrue(s["integre"] and s["valide"])
+
+
 class TestOffice(unittest.TestCase):
     """Signatures Word / Excel réelles (Apache POI), sans accès réseau."""
 
@@ -867,6 +963,25 @@ class TestOffice(unittest.TestCase):
         self.assertIn("Aucune signature", r["remarques"][0])
         r = self.si.analyser(b"pas un zip", "faux.docx")
         self.assertTrue(r["remarques"])
+
+    def test_signature_integree_par_l_outil(self):
+        cle = cc.generer_cles(2048)
+        cert = self.si.creer_certificat(cle, "Olivia Office")
+        for nom in ("hello-world-signed.docx", "hello-world-signed.xlsx"):
+            r = self.si.signer(self._lire(nom), nom, cle, cert, "Validation", catalogue=False)
+            self.assertEqual(r["type"], "office")
+            self.assertTrue(r["nom"].endswith("-signe" + os.path.splitext(nom)[1]))
+            sigs = self.si.analyser(r["contenu"], r["nom"])["signatures"]
+            # La signature d'origine (POI) reste intacte, la nôtre est approuvée par l'autorité.
+            self.assertEqual([x["statut"] for x in sigs], ["non_approuve", "valide"], nom)
+            self.assertEqual(sigs[1]["motif"], "Validation")
+            self.assertEqual(sigs[1]["certificat"]["titulaire"], "Olivia Office")
+            self.assertNotIn("avertissement", sigs[1])  # toutes les parties sont couvertes
+        partie = "xl/worksheets/sheet1.xml"
+        modifie = self._remplacer(r["contenu"], partie, b"</sheetData>", b"</sheetData><!-- x -->")
+        self.assertEqual(self.si.analyser(modifie, "a.xlsx")["signatures"][1]["statut"], "modifie")
+        with self.assertRaises(self.si.ErreurSignature):
+            self.si.signer(b"pas un zip", "faux.docx", cle, cert, catalogue=False)
 
     def test_xml_hostile_refuse(self):
         import io

@@ -323,11 +323,14 @@ function nomFichierSur(nom) { return (nom || "certificat").replace(/[\\/:*?"<>|]
 
 const EXT_AUTHENTICODE = ["exe", "dll", "sys", "ocx", "scr", "cpl", "efi", "msi", "msp", "mst", "cab", "cat",
   "appx", "msix", "ps1", "psm1", "psd1", "ps1xml", "vbs", "wsf", "js"];
+const EXT_OFFICE = ["docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xltx", "xltm",
+  "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "vsdx", "vsdm"];
 function modeSignature(nom) {
   const ext = (nom.split(".").pop() || "").toLowerCase();
   if (ext === "pdf") return { type: "pdf", court: "PAdES", libelle: "signature intégrée au PDF" };
   if (EXT_AUTHENTICODE.includes(ext)) return { type: "authenticode", court: "Authenticode", libelle: "signature intégrée Windows" };
-  return { type: "cms", court: "CMS .p7s", libelle: "signature détachée .p7s" };
+  if (EXT_OFFICE.includes(ext)) return { type: "office", court: "Office", libelle: "signature intégrée au document Office" };
+  return { type: "p7m", court: "CMS .p7m", libelle: "document et signature réunis dans un .p7m" };
 }
 
 function rendreKeyslot(el, { titre, fp, action, actionLabel, vide }) {
@@ -629,23 +632,24 @@ function brancherSigner() {
       $("#s-sub").textContent = `Clé RSA ${r.taille_cle} bits · certificat ${r.approuve ? "certifié par l'autorité" : "non reconnu"}`;
       $("#s-foot").textContent = r.format;
       $("#s-sig-name").textContent = r.nom;
-      $("#s-sig-meta").textContent = r.type === "cms"
-        ? "Signature à envoyer avec le fichier d'origine"
+      $("#s-sig-meta").textContent = r.type === "p7m"
+        ? "Document et signature dans un seul fichier, à envoyer tel quel"
         : "Fichier signé, à envoyer tel quel";
       $("#s-files").hidden = false;
       $("#s-cat-row").hidden = !r.catalogue;
       $("#s-cat-install").disabled = false;
       $("#s-cat-install .lbl").textContent = "Afficher dans Windows";
-      $("#s-cat-meta").textContent = r.type === "cms"
+      $("#s-cat-meta").textContent = r.type === "p7m"
         ? `Catalogue signé couvrant ${s.fichier.name} : à installer sur ce PC (droits administrateur)`
         : `Catalogue signé couvrant ${r.nom} : à installer sur ce PC (droits administrateur)`;
       balayage("#s-grid", false);
       poser($("#s-paraphe"));
       setTimeout(() => { if (jeton === s.jeton) poser($("#s-seal")); }, reduit ? 0 : 1100);
       marquerEtape("signer", true);
-      statut($("#s-status"), r.approuve ? "ok" : "warn", r.type === "cms"
-        ? `Signé : envoyez ${s.fichier.name} avec ${r.nom}`
-        : `Signé : ${r.nom} contient sa signature${r.type === "authenticode" ? ", visible dans Propriétés › Signatures numériques" : ""}`
+      statut($("#s-status"), r.approuve ? "ok" : "warn", r.type === "p7m"
+        ? `Signé : ${r.nom} contient ${s.fichier.name} et sa signature`
+        : `Signé : ${r.nom} contient sa signature${{ authenticode: ", visible dans Propriétés › Signatures numériques",
+          office: ", visible dans Word/Excel/PowerPoint (Fichier › Informations › Afficher les signatures)" }[r.type] || ""}`
           + (r.approuve ? "" : ". Le certificat n'est pas reconnu : faites-le certifier (étape Clés)"));
     } catch (e) {
       statut($("#s-status"), "err", e.message);
@@ -673,9 +677,9 @@ function brancherSigner() {
     statut($("#s-status"), "warn", "Windows demande l'autorisation administrateur : acceptez la fenêtre de contrôle de compte");
     try {
       await api("catalogue", { action: "installer", catalogue: r.catalogue });
-      const cible = r.type === "cms" ? etat.signer.fichier.name : r.nom;
+      const cible = r.type === "p7m" ? etat.signer.fichier.name : r.nom;
       statut($("#s-status"), "ok", `Signature installée : clic droit sur ${cible} › Propriétés › Signatures numériques`
-        + (r.type === "cms" ? "" : " (après l'avoir téléchargé)"));
+        + (r.type === "p7m" ? "" : " (après l'avoir téléchargé)"));
       r.catalogue_installe = true;
     } catch (e) {
       statut($("#s-status"), "err", e.message);
@@ -689,11 +693,7 @@ function brancherSigner() {
     const s = etat.signer, r = s.resultat;
     if (!r) return;
     etat.verifier.cle = null;
-    if (r.type === "cms") {
-      chargerDocVerifier(s.fichier, { hash: s.hash, b64: s.b64 }, { nom: r.nom, b64: r.contenu });
-    } else {
-      chargerDocVerifier(new File([b64EnOctets(r.contenu)], r.nom), null, null);
-    }
+    chargerDocVerifier(new File([b64EnOctets(r.contenu)], r.nom), null, null);
     majKeyslotVerif();
     aller("verifier");
   });
@@ -744,7 +744,8 @@ async function chargerDocVerifier(f, deja, sig) {
   afficherDepot($("#v-drop"), $("#v-drop-title"), $("#v-drop-meta"), f.name, formatTaille(f.size));
   $("#v-title").textContent = f.name;
   $("#v-sub").textContent = "Lecture du fichier…";
-  $("#v-no").textContent = modeSignature(f.name).type === "cms" ? "Fichier" : modeSignature(f.name).court;
+  $("#v-no").textContent = /\.p7m$/i.test(f.name) ? "CMS .p7m"
+    : modeSignature(f.name).type === "p7m" ? "Fichier" : modeSignature(f.name).court;
   rafraichirFeuille($("#v-grid-a"));
   majBoutons();
   try {
@@ -800,6 +801,16 @@ function texteRevocation(rv) {
   if (rv.etat === "bon") return `Non révoqué · vérifié par ${rv.source}`;
   if (rv.etat === "revoque") return rv.detail;
   return rv.detail;
+}
+
+/* Document inclus dans une enveloppe .p7m : bouton pour le récupérer. */
+function boutonDocument(r) {
+  const d = r.document;
+  const b = elem("button", "btn btn-secondary btn-sm");
+  b.type = "button";
+  b.append(elem("span", "", `Extraire ${d.nom} (${formatTaille(d.taille)})`));
+  b.addEventListener("click", () => telecharger(d.nom, b64EnOctets(d.contenu)));
+  return b;
 }
 
 function rendreListe(sigs, remarques) {
@@ -889,6 +900,7 @@ function rendreRapport(r) {
     dd.className = ton;
   }
   rendreListe(sigs, sigs.length ? r.remarques : r.remarques.slice(1));
+  if (r.document) { $("#v-list").append(boutonDocument(r)); $("#v-list").hidden = false; }
 
   // Ancien .sig : comparaison caractère par caractère des empreintes
   if (principal?.sha256_signe && !$("#v-grid-b").hidden) {
@@ -1067,6 +1079,7 @@ function afficherInspection(r) {
   res.textContent = "";
   r.signatures.forEach((sg, k) => res.append(ficheSignature(sg, k + 1)));
   for (const rq of r.remarques) res.append(elem("p", "insp-note", rq));
+  if (r.document) res.append(boutonDocument(r));
   statut($("#insp-status"), ...resumeInspection(r.signatures));
 }
 
