@@ -1036,3 +1036,88 @@ kbd {
   .tr-card.is-engage *, .tr-card.is-retire *, .tr-card:hover .cle-reflet { animation: none !important; }
   .cle-corps, .cle-serrure, .side-mini { transition: none; }
 }
+
+/* ==========================================================================
+   Scène de déverrouillage (serrure à goupilles en coupe)
+   ========================================================================== */
+.scene-serrure {
+  position: fixed; inset: 0; z-index: 50;
+  display: grid; place-items: center; padding: 24px;
+  background: rgba(6, 6, 7, .72);
+  backdrop-filter: blur(10px) saturate(.9);
+  opacity: 0; transition: opacity 320ms var(--ease);
+}
+.scene-serrure.is-ouverte { opacity: 1; }
+.scene-serrure.is-sortie { opacity: 0; transition-duration: 360ms; }
+.sc-panneau {
+  width: min(1080px, 100%);
+  padding: 24px 28px 22px; border-radius: 20px;
+  background: linear-gradient(180deg, rgba(28, 26, 22, .96), rgba(14, 13, 12, .97));
+  border: 1px solid rgba(201, 164, 92, .22);
+  box-shadow: 0 40px 120px rgba(0, 0, 0, .6), inset 0 1px 0 rgba(255, 240, 200, .06);
+  transform: translateY(14px) scale(.985); transition: transform 420ms var(--ease);
+}
+.scene-serrure.is-ouverte .sc-panneau { transform: none; }
+.scene-serrure.is-sortie .sc-panneau { transform: scale(.98); }
+.sc-tete { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.sc-sur { margin: 0; font: 500 12px/16px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--t3); transition: color 300ms var(--ease); }
+.scene-serrure.is-ouvert .sc-sur { color: var(--accent); }
+.sc-titre { margin: 4px 0 0; font: 400 28px/34px var(--serif); }
+.sc-svg { display: block; width: 100%; height: auto; margin: 8px 0 4px; overflow: visible; }
+
+.sc-chambre { fill: #150e05; opacity: .9; }
+.sc-ressort { fill: none; stroke: #c3c9cf; stroke-width: 2.2; stroke-linejoin: round; opacity: .85; }
+.sc-chiffre {
+  font: 600 22px var(--mono); text-anchor: middle; fill: var(--t3);
+  transition: fill 240ms var(--ease);
+}
+.sc-chiffre.is-aligne { fill: #f1d896; }
+.sc-cisaille { stroke: #3a2708; stroke-width: 1.5; stroke-dasharray: 5 5; opacity: .7; transition: stroke 300ms var(--ease), opacity 300ms var(--ease); }
+.scene-serrure.is-aligne .sc-cisaille { stroke: #fff0c4; opacity: 1; stroke-dasharray: none; filter: drop-shadow(0 0 6px rgba(241, 216, 150, .9)); }
+.sc-gravure { font: 600 11px var(--mono); letter-spacing: 3px; fill: #2a1c05; fill-opacity: .55; }
+.sc-halo { opacity: 0; transition: opacity 500ms var(--ease); }
+.scene-serrure.is-ouvert .sc-halo { opacity: .8; }
+.sc-anneau { fill: none; stroke: #f1d896; stroke-width: 3; opacity: 0; transform-box: fill-box; transform-origin: center; }
+.scene-serrure.is-ouvert .sc-anneau { animation: sc-anneau 900ms var(--ease) both; }
+@keyframes sc-anneau { 0% { opacity: .95; transform: scale(.7); } 100% { opacity: 0; transform: scale(4); } }
+.scene-serrure.is-ouvert .sc-panneau { animation: sc-clic 260ms var(--ease); }
+@keyframes sc-clic { 0% { transform: none; } 35% { transform: translateY(2px); } 100% { transform: none; } }
+
+.sc-etapes {
+  list-style: none; margin: 4px 0 0; padding: 0;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
+  counter-reset: etape;
+}
+.sc-etapes li {
+  counter-increment: etape;
+  position: relative; padding: 10px 0 0;
+  font-size: 13px; line-height: 18px; color: var(--t3);
+  transition: color 240ms var(--ease);
+}
+.sc-etapes li::before {
+  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px; border-radius: 2px;
+  background: rgba(255, 255, 255, .08);
+}
+.sc-etapes li::after {
+  content: ""; position: absolute; top: 0; left: 0; height: 2px; width: 0; border-radius: 2px;
+  background: var(--accent); transition: width 400ms var(--ease);
+}
+.sc-etapes li.is-en-cours { color: var(--t1); }
+.sc-etapes li.is-en-cours::after { width: 45%; }
+.sc-etapes li.is-faite { color: var(--t2); }
+.sc-etapes li.is-faite::after { width: 100%; }
+.sc-legende { margin: 14px 0 0; font-size: 13px; line-height: 19px; color: var(--t2); max-width: 78ch; }
+.sc-legende .mono { font-family: var(--mono); color: var(--accent); letter-spacing: .04em; }
+
+.tr-card.is-eclaire { animation: carte-eclaire 1200ms var(--ease); }
+@keyframes carte-eclaire {
+  0%   { box-shadow: 0 0 0 1px rgba(241, 216, 150, .9), 0 0 48px rgba(201, 164, 92, .45); }
+  100% { box-shadow: 0 0 0 1px rgba(241, 216, 150, 0), 0 0 48px rgba(201, 164, 92, 0); }
+}
+
+@media (max-width: 760px) {
+  .scene-serrure { padding: 12px; }
+  .sc-panneau { padding: 18px 16px; }
+  .sc-titre { font-size: 22px; line-height: 28px; }
+  .sc-etapes li { font-size: 11px; }
+}

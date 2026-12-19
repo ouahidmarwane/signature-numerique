@@ -1343,7 +1343,13 @@ function activerCle(x, mdp) {
   const carteDe = (e) => [...$$(".tr-card")].find((el) => el.dataset.empreinte === e);
   const carte = carteDe(x.empreinte), avant = precedente !== x.empreinte && carteDe(precedente);
   if (avant) { avant.classList.add("is-retire"); setTimeout(() => avant.classList.remove("is-retire"), 1000); }
-  if (carte) {
+  if (carte && !reduit && window.sceneSerrure) {
+    // la scène en coupe joue le déverrouillage ; la carte s'allume à la fermeture
+    void window.sceneSerrure(x).then(() => {
+      const c2 = carteDe(x.empreinte);
+      if (c2) { c2.classList.add("is-eclaire"); onde(c2); setTimeout(() => c2.classList.remove("is-eclaire"), 1200); }
+    });
+  } else if (carte) {
     carte.classList.add("is-engage");
     setTimeout(() => { if (carte.isConnected) onde(carte.querySelector(".cle-serrure") || carte); }, reduit ? 0 : 1560);
     setTimeout(() => carte.classList.remove("is-engage"), 2300);
