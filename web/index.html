@@ -152,16 +152,17 @@
           </div>
 
           <div class="field" id="k-trust-field" hidden>
-            <span class="field-label">Confiance sur ce PC</span>
+            <span class="field-label">Autorité de certification</span>
             <div class="keyslot" id="k-trust">
               <svg class="ico"><use href="#i-badge"/></svg>
               <div class="ks-body">
-                <div class="ks-title" id="k-trust-title">Non approuvé sur ce PC</div>
+                <div class="ks-title" id="k-trust-title">Certifié par la plateforme</div>
                 <div class="ks-fp" id="k-trust-sub"></div>
               </div>
-              <button type="button" class="btn btn-secondary btn-sm" id="k-trust-btn">Faire confiance</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="k-trust-btn" hidden>Faire certifier</button>
             </div>
-            <span class="hint">Ajoute ce certificat aux certificats de confiance de votre compte Windows. Il ne sert qu'à signer des fichiers.</span>
+            <span class="hint" id="k-trust-hint">La confiance ne se donne plus certificat par certificat : seule l'autorité de la plateforme est reconnue, et elle peut révoquer un certificat compromis.
+              Pour que Windows et Adobe reconnaissent aussi vos signatures, installez une fois sa <a href="/api/autorite.cer" id="k-racine" download>racine (.cer)</a>, et seulement si vous faites confiance à cette plateforme.</span>
           </div>
 
           <div class="divider"><span>ou</span></div>

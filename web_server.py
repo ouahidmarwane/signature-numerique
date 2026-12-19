@@ -6,7 +6,7 @@ Lancement :
     python web_server.py --port 9000 --no-browser
 
 Le serveur n'écoute que sur 127.0.0.1 : les fichiers et les clés ne quittent
-jamais l'ordinateur. Il n'utilise que la bibliothèque standard + `cryptography`.
+jamais l'ordinateur. Le même code sert la version hébergée (api/index.py).
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import webbrowser
 from urllib.parse import urlsplit
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
+from signature_tool import autorite
 from signature_tool import crypto_core as cc
 from signature_tool import signatures_integrees as si
 
@@ -100,6 +101,7 @@ def _description_certificat(cert) -> dict:
         "certificat": si.certificat_en_pem(cert).decode(),
         "cert": si.info_certificat(cert),
         "approuve": si.est_approuve(cert),
+        "confiance": si.etat_confiance(cert),
     }
 
 
@@ -233,21 +235,30 @@ def api_analyze(corps: dict) -> dict:
                        str(corps.get("nom_signature") or "") or None)
 
 
-def api_trust(corps: dict) -> dict:
-    """Ajoute, retire ou consulte la confiance accordée au certificat sur ce PC."""
-    cert = si.certificat_depuis_octets(str(_requis(corps, "certificat")).encode())
-    action = corps.get("action", "etat")
-    try:
-        if action == "ajouter":
-            if not si.approuver(cert):
-                raise ErreurAPI("Ajout annulé : le certificat n'a pas été approuvé.")
-        elif action == "retirer":
-            si.retirer_confiance(cert)
-        elif action != "etat":
-            raise ErreurAPI("Action inconnue.")
-    except si.ErreurSignature as e:
-        raise ErreurAPI(str(e)) from None
-    return {"approuve": si.est_approuve(cert)}
+def api_certifier(corps: dict) -> dict:
+    """Fait émettre par l'autorité un certificat pour une clé importée (auto-signée).
+
+    Envoyer la clé privée prouve qu'on la possède : l'autorité ne certifie
+    jamais une clé publique seule, qui pourrait appartenir à quelqu'un d'autre.
+    """
+    mdp = corps.get("mdp") or None
+    cle = _cle_privee(str(_requis(corps, "cle_privee")), mdp)
+    nom = str(corps.get("nom") or "").strip()
+    if not nom:
+        raise ErreurAPI("Indiquez le nom du titulaire.")
+    cert = si.creer_certificat(cle, nom)
+    return {**_description_certificat(cert),
+            "pfx": base64.b64encode(si.exporter_pfx(cle, cert, mdp, nom)).decode()}
+
+
+def api_autorite(corps: dict) -> dict:
+    """Informations sur l'autorité de certification de la plateforme."""
+    cert = autorite.certificat()
+    if cert is None:
+        return {"disponible": False,
+                "detail": "Autorité non configurée sur ce serveur (voir README, « Déploiement »)."}
+    return {"disponible": True, "cert": si.info_certificat(cert),
+            "revoques": len(autorite.revoques()), "url_crl": "/api/autorite.crl"}
 
 
 def api_catalogue(corps: dict) -> dict:
@@ -298,9 +309,81 @@ ROUTES = {
     "/api/sign": api_sign,
     "/api/verify": api_verify,
     "/api/analyze": api_analyze,
-    "/api/trust": api_trust,
+    "/api/certifier": api_certifier,
+    "/api/autorite": api_autorite,
     "/api/catalogue": api_catalogue,
 }
+
+
+def fichier_autorite(chemin: str) -> tuple[bytes, str, str] | None:
+    """Contenu, type MIME et nom pour GET /api/autorite.cer et /api/autorite.crl."""
+    try:
+        if chemin == "/api/autorite.cer":
+            cert = autorite.charger()[1]
+            return si.certificat_en_der(cert), "application/pkix-cert", "autorite-signature-numerique.cer"
+        if chemin == "/api/autorite.crl":
+            return autorite.crl(), "application/pkix-crl", "autorite-signature-numerique.crl"
+    except autorite.AutoriteIndisponible:
+        return None
+    return None
+
+
+def origine_autorisee(entetes, hotes_locaux: tuple[str, ...] | None) -> bool:
+    """Garde contre les requêtes envoyées par une autre page web (CSRF).
+
+    On exige du JSON, ce qui force le navigateur à demander une autorisation
+    préalable (CORS) que ce serveur n'accorde jamais, et une origine identique
+    à l'hôte. En local (`hotes_locaux`), on n'accepte en plus que les noms
+    locaux : un site piégé peut faire pointer son domaine vers 127.0.0.1
+    (DNS rebinding).
+    """
+    if not (entetes.get("Content-Type") or "").startswith("application/json"):
+        return False
+    hote = entetes.get("Host") or ""
+    if hotes_locaux is not None:
+        if hote not in hotes_locaux:
+            return False
+        schemas = ("http",)  # le serveur local écoute en clair
+    else:
+        hote = entetes.get("X-Forwarded-Host") or hote
+        if not hote:
+            return False
+        schemas = ("https", "http")
+    origine = entetes.get("Origin")
+    if origine is None:
+        return True
+    url = urlsplit(origine)
+    return url.scheme in schemas and url.netloc == hote and not url.path
+
+
+def traiter(chemin: str, entetes, lire_corps, hotes_locaux) -> tuple[int, dict]:
+    """Traite un POST de l'API ; commun au serveur local et à la fonction hébergée."""
+    route = ROUTES.get(chemin.split("?")[0])
+    if route is None:
+        return 404, {"erreur": "Route inconnue."}
+    if not origine_autorisee(entetes, hotes_locaux):
+        return 403, {"erreur": "Requête refusée : origine non autorisée."}
+    try:
+        longueur = int(entetes.get("Content-Length") or 0)
+    except ValueError:
+        longueur = -1
+    if longueur < 0 or longueur > TAILLE_MAX_REQUETE:
+        return 413, {"erreur": "Fichier trop volumineux (48 Mo maximum)."}
+    try:
+        corps = json.loads(lire_corps(longueur) or b"{}")
+        if not isinstance(corps, dict):
+            raise ErreurAPI("Requête invalide.")
+        return 200, route(corps)
+    except ErreurAPI as e:
+        return e.statut, {"erreur": e.message}
+    except si.ErreurSignature as e:
+        return 400, {"erreur": str(e)}
+    except json.JSONDecodeError:
+        return 400, {"erreur": "Requête JSON invalide."}
+    except Exception:  # noqa: BLE001
+        # Le détail technique reste dans le journal du serveur.
+        traceback.print_exc()
+        return 500, {"erreur": "Erreur interne du serveur (détails dans le journal)."}
 
 
 # ---------------------------------------------------------------------------
@@ -325,60 +408,32 @@ class Gestionnaire(SimpleHTTPRequestHandler):
         super().end_headers()
 
     def _requete_locale(self) -> bool:
-        """Refuse les requêtes envoyées par une autre page web ouverte dans le navigateur.
-
-        Sans ce contrôle, n'importe quel site pourrait appeler l'API locale
-        (par exemple pour faire approuver un certificat). On exige du JSON,
-        ce qui force le navigateur à demander une autorisation préalable (CORS)
-        que ce serveur n'accorde jamais, et une origine locale.
-        """
-        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
-            return False
         port = self.server.server_address[1]
-        hote = self.headers.get("Host") or ""
-        # Un site piégé peut faire pointer son domaine vers 127.0.0.1 (DNS rebinding) :
-        # on n'accepte que les noms locaux.
-        if hote not in (f"127.0.0.1:{port}", f"localhost:{port}"):
-            return False
-        origine = self.headers.get("Origin")
-        if origine is None:
-            return True
-        # Le serveur local écoute en clair : l'origine attendue est donc en « http ».
-        url = urlsplit(origine)
-        return url.scheme == "http" and url.netloc == hote and not url.path
+        return origine_autorisee(self.headers, (f"127.0.0.1:{port}", f"localhost:{port}"))
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path.startswith("/api/"):
+            f = fichier_autorite(self.path.split("?")[0])
+            if f is None:
+                self._json({"erreur": "Introuvable."}, 404)
+                return
+            contenu, mime, nom = f
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Disposition", f'attachment; filename="{nom}"')
+            self.send_header("Content-Length", str(len(contenu)))
+            self.end_headers()
+            self.wfile.write(contenu)
+            return
+        super().do_GET()
 
     def do_POST(self) -> None:  # noqa: N802 (nom imposé par http.server)
-        route = ROUTES.get(self.path)
-        if route is None:
-            self._json({"erreur": "Route inconnue."}, 404)
-            return
-        if not self._requete_locale():
+        port = self.server.server_address[1]
+        statut, reponse = traiter(self.path, self.headers, self.rfile.read,
+                                  (f"127.0.0.1:{port}", f"localhost:{port}"))
+        if statut in (403, 413):
             self.close_connection = True
-            self._json({"erreur": "Requête refusée : origine non autorisée."}, 403)
-            return
-        try:
-            longueur = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            longueur = -1
-        if longueur < 0 or longueur > TAILLE_MAX_REQUETE:
-            self.close_connection = True
-            self._json({"erreur": "Fichier trop volumineux (48 Mo maximum)."}, 413)
-            return
-        try:
-            corps = json.loads(self.rfile.read(longueur) or b"{}")
-            if not isinstance(corps, dict):
-                raise ErreurAPI("Requête invalide.")
-            self._json(route(corps))
-        except ErreurAPI as e:
-            self._json({"erreur": e.message}, e.statut)
-        except si.ErreurSignature as e:
-            self._json({"erreur": str(e)}, 400)
-        except json.JSONDecodeError:
-            self._json({"erreur": "Requête JSON invalide."}, 400)
-        except Exception:  # noqa: BLE001
-            # Le détail technique reste dans la console du serveur.
-            traceback.print_exc()
-            self._json({"erreur": "Erreur interne du serveur (détails dans la console)."}, 500)
+        self._json(reponse, statut)
 
     def _json(self, objet: dict, statut: int = 200) -> None:
         donnees = json.dumps(objet, ensure_ascii=False).encode("utf-8")

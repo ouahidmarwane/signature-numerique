@@ -35,6 +35,7 @@
   --paper-neg: #b8322a;
 
   --ease: cubic-bezier(.22, 1, .36, 1);
+  --ease-in-out: cubic-bezier(.77, 0, .175, 1); /* déplacement à l'écran */
   --sans: "Instrument Sans", system-ui, "Segoe UI", sans-serif;
   --serif: "Newsreader", Georgia, "Times New Roman", serif;
   --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
@@ -87,8 +88,9 @@ button, input { font: inherit; color: inherit; }
   border: 0; border-radius: 8px;
   background: transparent; color: var(--t2);
   font-weight: 500; text-align: left; cursor: pointer;
-  transition: background-color 150ms var(--ease), color 150ms var(--ease);
+  transition: background-color 150ms var(--ease), color 150ms var(--ease), transform 120ms var(--ease);
 }
+.nav-item:active { transform: scale(.97); }
 .nav-item > span { flex: 1; }
 .nav-item .ico { color: var(--t3); transition: color 150ms var(--ease); }
 .nav-item .done { color: var(--pos); }
@@ -149,6 +151,7 @@ kbd {
 
 /* contrôle segmenté */
 .seg {
+  position: relative;
   display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
   padding: 4px; border-radius: 10px;
   background: var(--deep); border: 1px solid var(--line);
@@ -157,12 +160,25 @@ kbd {
   height: 32px; border: 0; border-radius: 6px;
   background: transparent; color: var(--t2);
   font: 500 13px/1 var(--mono); cursor: pointer;
-  transition: background-color 150ms var(--ease), color 150ms var(--ease);
+  position: relative; z-index: 1;
+  transition: color 150ms var(--ease), transform 120ms var(--ease);
 }
 .seg button:hover { color: var(--t1); }
-.seg button[aria-pressed="true"] {
-  background: var(--raised); color: var(--t1);
+.seg button:active { transform: scale(.96); }
+.seg button[aria-pressed="true"] { color: var(--t1); }
+/* Le fond du choix actif glisse d'une option à l'autre au lieu de sauter. */
+.seg::before {
+  content: ""; position: absolute; top: 4px; bottom: 4px; left: 4px;
+  width: calc((100% - 16px) / 3); border-radius: 6px;
+  background: var(--raised);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 0 0 1px var(--line);
+  transition: transform 220ms var(--ease-in-out);
+}
+.seg:has(> :nth-child(2)[aria-pressed="true"])::before { transform: translateX(calc(100% + 4px)); }
+.seg:has(> :nth-child(3)[aria-pressed="true"])::before { transform: translateX(calc(200% + 8px)); }
+@supports not selector(:has(*)) {
+  .seg::before { display: none; }
+  .seg button[aria-pressed="true"] { background: var(--raised); }
 }
 
 /* zone de dépôt */
@@ -172,8 +188,9 @@ kbd {
   min-height: 72px; padding: 16px;
   border-radius: 12px; border: 1px dashed rgba(237, 237, 237, .16);
   background: var(--deep);
-  transition: border-color 150ms var(--ease), background-color 150ms var(--ease);
+  transition: border-color 150ms var(--ease), background-color 150ms var(--ease), transform 160ms var(--ease);
 }
+.drop:active { transform: scale(.99); }
 .drop input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .drop:hover, .drop.is-over { border-color: rgba(201, 164, 92, .55); background: #121213; }
 .drop:focus-within { border-color: rgba(201, 164, 92, .7); }
@@ -393,9 +410,9 @@ kbd {
 /* entrée de la vue */
 .view.is-enter .page-head,
 .view.is-enter .panel,
-.view.is-enter .stage { animation: monter 420ms var(--ease) both; }
-.view.is-enter .panel { animation-delay: 50ms; }
-.view.is-enter .stage { animation-delay: 100ms; }
+.view.is-enter .stage { animation: monter 320ms var(--ease) both; }
+.view.is-enter .panel { animation-delay: 40ms; }
+.view.is-enter .stage { animation-delay: 70ms; }
 
 /* ==========================================================================
    Effets
@@ -407,7 +424,9 @@ kbd {
   background: linear-gradient(105deg, transparent 30%, rgba(255, 248, 225, .55) 50%, transparent 70%);
   transform: translateX(-110%);
 }
-.btn-primary:hover:not([disabled])::after { transform: translateX(110%); transition: transform 750ms var(--ease); }
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover:not([disabled])::after { transform: translateX(110%); transition: transform 750ms var(--ease); }
+}
 .btn-primary.is-busy { background: linear-gradient(90deg, var(--accent), #e2c48a, var(--accent)) 0 0 / 200% 100%; animation: coulee 1.4s linear infinite; }
 @keyframes coulee { to { background-position: -200% 0; } }
 
@@ -422,7 +441,7 @@ kbd {
   100% { box-shadow: 0 0 0 14px rgba(201, 164, 92, 0); }
 }
 @keyframes pop {
-  0% { transform: scale(.6); } 60% { transform: scale(1.15); } 100% { transform: scale(1); }
+  0% { transform: scale(.85); opacity: 0; } 60% { transform: scale(1.08); opacity: 1; } 100% { transform: scale(1); }
 }
 
 /* messages d'état */
@@ -539,7 +558,11 @@ kbd {
 
 .sig-list { display: flex; flex-direction: column; gap: 10px; margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--ink-line); }
 .sig-row { display: flex; gap: 10px; align-items: flex-start; animation: glisser 380ms var(--ease) both; }
-.sig-row + .sig-row { animation-delay: 80ms; }
+.sig-row:nth-child(2) { animation-delay: 60ms; }
+.sig-row:nth-child(3) { animation-delay: 105ms; }
+.sig-row:nth-child(n + 4) { animation-delay: 140ms; }
+/* bloc qui apparaît après un choix (autorité, clé publique) */
+.is-reveal { animation: glisser 240ms var(--ease) both; }
 .sig-row .pt { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--ink-3); }
 .sig-row.st-valide .pt { background: var(--paper-pos); }
 .sig-row.st-modifie .pt, .sig-row.st-invalide .pt, .sig-row.st-autre_fichier .pt { background: var(--paper-neg); }
@@ -610,3 +633,7 @@ kbd {
   .sheet { transform: rotateZ(-1deg); }
   .sheet.is-scanning::after, .poussiere { display: none; }
 }
+
+/* Lien vers la racine de l'autorité */
+.hint a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.hint a:hover { color: var(--accent-hover); }
