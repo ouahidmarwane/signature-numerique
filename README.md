@@ -120,8 +120,8 @@ désormais **une** autorité de certification :
   passer toutes ses signatures à « Révoqué » et ne peut plus signer. Le titulaire révoque
   lui-même son certificat (bouton « Révoquer » de l'étape Clés, qui exige sa clé privée :
   personne ne peut révoquer le certificat d'un autre). La liste des certificats révoqués
-  s'affiche dans le Trousseau. Sur Vercel, la liste est fixée par `AUTORITE_REVOQUES` :
-  la révocation passe alors par l'administrateur (commande ci-dessous) ;
+  s'affiche dans le Trousseau. En local, elle est enregistrée dans `autorite/revoques.json` ;
+  sur Vercel, dans un stockage **Upstash Redis** (voir « Déploiement ») ;
 - pour que Windows et Acrobat reconnaissent aussi les signatures hors de la plateforme,
   l'utilisateur peut installer **une fois** la racine (`/api/autorite.cer`) dans
   « Autorités de certification racines de confiance ». C'est une démarche volontaire,
@@ -149,6 +149,13 @@ python -m signature_tool.autorite init        # crée l'autorité dans autorite/
 python -m signature_tool.autorite revoquer 1a2b3c cle_compromise
 #   affiche AUTORITE_REVOQUES=… à recopier sur Vercel, puis redéployer
 ```
+
+**Révocation depuis l'application** : le disque de Vercel n'étant pas persistant, ajoutez
+un stockage Redis au projet, *Storage › Create › Upstash for Redis* (offre gratuite), puis
+*Connect* au projet et redéployez. Vercel crée `KV_REST_API_URL` et `KV_REST_API_TOKEN`
+(ou `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN`), lus automatiquement. Sans ce
+stockage, le bouton « Révoquer » explique comment l'activer. `AUTORITE_REVOQUES` reste
+possible pour une liste fixe, qui s'ajoute à celle de Redis.
 
 `URL_PUBLIQUE` (facultatif) fixe l'adresse inscrite dans les certificats pour la CRL ;
 par défaut, celle de production fournie par Vercel. Sans `AUTORITE_CLE`/`AUTORITE_CERT`,

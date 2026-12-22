@@ -259,8 +259,12 @@ def api_autorite(corps: dict) -> dict:
     if cert is None:
         return {"disponible": False,
                 "detail": "Autorité non configurée sur ce serveur (voir README, « Déploiement »)."}
+    try:
+        nb = len(autorite.revoques())
+    except autorite.ListeIndisponible:
+        nb = None
     return {"disponible": True, "cert": si.info_certificat(cert),
-            "revoques": len(autorite.revoques()), "url_crl": "/api/autorite.crl"}
+            "revoques": nb, "url_crl": "/api/autorite.crl"}
 
 
 def api_revoquer(corps: dict) -> dict:
@@ -283,6 +287,8 @@ def api_revoquer(corps: dict) -> dict:
         autorite.revoquer(cert.serial_number, raison, si.info_certificat(cert)["titulaire"])
     except autorite.RevocationImpossible as e:
         raise ErreurAPI(str(e), 409) from None
+    except autorite.ListeIndisponible as e:
+        raise ErreurAPI(f"Révocation non enregistrée : {e}. Réessayez.", 503) from None
     return {**_description_certificat(cert), "revocation": autorite.etat(cert)}
 
 
@@ -290,8 +296,11 @@ def api_revoques(corps: dict) -> dict:
     """Liste publique des certificats révoqués par l'autorité (la CRL, lisible)."""
     if not autorite.disponible():
         return {"disponible": False, "revoques": []}
-    return {"disponible": True, "revoques": autorite.liste_revoques(),
-            "modifiable": not (os.environ.get("AUTORITE_REVOQUES") or autorite._heberge())}
+    try:
+        liste = autorite.liste_revoques()
+    except autorite.ListeIndisponible as e:
+        raise ErreurAPI(f"Liste de révocation indisponible : {e}.", 503) from None
+    return {"disponible": True, "revoques": liste, "modifiable": autorite.modifiable()}
 
 
 def api_catalogue(corps: dict) -> dict:
@@ -358,7 +367,7 @@ def fichier_autorite(chemin: str) -> tuple[bytes, str, str] | None:
             return si.certificat_en_der(cert), "application/pkix-cert", "autorite-signature-numerique.cer"
         if chemin == "/api/autorite.crl":
             return autorite.crl(), "application/pkix-crl", "autorite-signature-numerique.crl"
-    except autorite.AutoriteIndisponible:
+    except (autorite.AutoriteIndisponible, autorite.ListeIndisponible):
         return None
     return None
 

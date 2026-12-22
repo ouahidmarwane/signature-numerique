@@ -248,31 +248,50 @@ def _fichier_revoques() -> str:
     return os.path.join(DOSSIER, "revoques.json")
 
 
-def revoques() -> dict[int, dict]:
-    """{numéro de série: {"date": datetime, "raison": clé de RAISONS}}"""
-    liste: dict[int, dict] = {}
-    brut = os.environ.get("AUTORITE_REVOQUES", "")
-    elements = [e for e in brut.replace(";", ",").split(",") if e.strip()]
-    if not brut and os.path.exists(_fichier_revoques()):
-        with open(_fichier_revoques(), encoding="utf-8") as f:
-            elements = [f"{e['serie']}:{e['date']}:{e.get('raison', 'non_precise')}" for e in json.load(f)]
-    for e in elements:
-        morceaux = e.strip().split(":")
-        try:
-            serie = int(morceaux[0], 16)
-            date = dt.datetime.fromisoformat(morceaux[1]) if len(morceaux) > 1 and morceaux[1] \
-                else dt.datetime(2000, 1, 1)
-        except ValueError:
-            continue
-        if date.tzinfo is None:
-            date = date.replace(tzinfo=dt.timezone.utc)
-        raison = morceaux[2] if len(morceaux) > 2 and morceaux[2] in RAISONS else "non_precise"
-        liste[serie] = {"date": date, "raison": raison}
-    return liste
-
-
 class RevocationImpossible(Exception):
     """La liste de révocation ne peut pas être modifiée sur ce serveur."""
+
+
+class ListeIndisponible(Exception):
+    """Le stockage de la liste de révocation ne répond pas."""
+
+
+CLE_REDIS = "autorite:revoques"
+
+
+def _redis() -> tuple[str, str] | None:
+    """Stockage persistant pour l'hébergement : Upstash Redis (API REST).
+
+    Variables créées par l'intégration Upstash de Vercel (KV_REST_API_*)
+    ou par Upstash directement (UPSTASH_REDIS_REST_*).
+    """
+    for prefixe in ("UPSTASH_REDIS_REST", "KV_REST_API"):
+        url, jeton = os.environ.get(f"{prefixe}_URL"), os.environ.get(f"{prefixe}_TOKEN")
+        if url and jeton:
+            return url.rstrip("/"), jeton
+    return None
+
+
+def _commande_redis(*args: str):
+    import urllib.request
+
+    url, jeton = _redis()
+    req = urllib.request.Request(url, data=json.dumps(list(args)).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {jeton}",
+                                          "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as rep:
+            corps = json.loads(rep.read())
+    except Exception as e:  # noqa: BLE001
+        raise ListeIndisponible(f"stockage de la liste de révocation injoignable ({type(e).__name__})") from None
+    if "error" in corps:
+        raise ListeIndisponible(f"stockage de la liste de révocation : {corps['error']}")
+    return corps.get("result")
+
+
+def modifiable() -> bool:
+    """Vrai si l'application peut enregistrer une révocation de façon durable."""
+    return _redis() is not None or not (os.environ.get("AUTORITE_REVOQUES") or _heberge())
 
 
 def _lire_fichier_revoques() -> list[dict]:
@@ -282,57 +301,104 @@ def _lire_fichier_revoques() -> list[dict]:
         return json.load(f)
 
 
-def revoquer(serie: int, raison: str = "non_precise", titulaire: str | None = None) -> dict:
-    """Ajoute un certificat à la liste de révocation (fichier revoques.json).
+def _date(texte: str | None) -> dt.datetime:
+    try:
+        d = dt.datetime.fromisoformat(texte) if texte else dt.datetime(2000, 1, 1)
+    except ValueError:
+        d = dt.datetime(2000, 1, 1)
+    return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
 
-    Sur un hébergement, la liste vient de AUTORITE_REVOQUES : elle ne peut pas
-    être modifiée depuis l'application (disque non persistant).
+
+def _ajouter(liste: dict, serie_hex: str, date: str | None, raison: str | None, titulaire=None) -> None:
+    try:
+        serie = int(serie_hex, 16)
+    except (TypeError, ValueError):
+        return
+    liste.setdefault(serie, {"date": _date(date), "raison": raison if raison in RAISONS else "non_precise",
+                             "titulaire": titulaire})
+
+
+def revoques() -> dict[int, dict]:
+    """{numéro de série: {"date": datetime, "raison": clé de RAISONS, "titulaire": str | None}}
+
+    Réunit la liste fixe (AUTORITE_REVOQUES, sinon le fichier local) et les
+    révocations enregistrées depuis l'application dans Redis.
+    Lève ListeIndisponible si Redis ne répond pas : mieux vaut « inconnu »
+    qu'un « non révoqué » à tort.
     """
+    liste: dict[int, dict] = {}
+    brut = os.environ.get("AUTORITE_REVOQUES", "")
+    if brut:
+        for e in brut.replace(";", ",").split(","):
+            morceaux = e.strip().split(":")
+            if morceaux[0]:
+                _ajouter(liste, morceaux[0], morceaux[1] if len(morceaux) > 1 else None,
+                         morceaux[2] if len(morceaux) > 2 else None)
+    else:
+        for e in _lire_fichier_revoques():
+            _ajouter(liste, e.get("serie"), e.get("date"), e.get("raison"), e.get("titulaire"))
+    if _redis():
+        brut = _commande_redis("HGETALL", CLE_REDIS) or []
+        if isinstance(brut, dict):
+            brut = [x for kv in brut.items() for x in kv]
+        for serie_hex, valeur in zip(brut[::2], brut[1::2]):
+            try:
+                v = json.loads(valeur)
+            except (TypeError, ValueError):
+                v = {}
+            _ajouter(liste, serie_hex, v.get("date"), v.get("raison"), v.get("titulaire"))
+    return liste
+
+
+def revoquer(serie: int, raison: str = "non_precise", titulaire: str | None = None) -> dict:
+    """Ajoute un certificat à la liste de révocation (Redis si configuré, sinon revoques.json)."""
     if raison not in RAISONS:
         raise ValueError("Raison de révocation inconnue.")
-    if os.environ.get("AUTORITE_REVOQUES") or _heberge():
+    hexa = f"{serie:x}"
+    # Format ISO compact (sans « : ») : la ligne AUTORITE_REVOQUES sépare ses champs par « : ».
+    entree = {"serie": hexa, "date": dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+              "raison": raison}
+    if titulaire:
+        entree["titulaire"] = titulaire
+    if _redis():
+        valeur = json.dumps({k: v for k, v in entree.items() if k != "serie"}, ensure_ascii=False)
+        _commande_redis("HSETNX", CLE_REDIS, hexa, valeur)  # une révocation ne se réécrit pas
+        return entree
+    if not modifiable():
         raise RevocationImpossible(
-            "Sur la version hébergée, la liste de révocation est fixée par l'administrateur "
-            f"(AUTORITE_REVOQUES). Demandez-lui de révoquer le certificat n° {serie:x}.")
+            "La révocation n'est pas encore activée sur la version hébergée : ajoutez un stockage "
+            "Upstash Redis au projet Vercel (Storage › Upstash for Redis › Connect), puis redéployez.")
     with _verrou:
         os.makedirs(DOSSIER, exist_ok=True)
         liste = _lire_fichier_revoques()
-        hexa = f"{serie:x}"
         existant = next((e for e in liste if int(e["serie"], 16) == serie), None)
-        if existant is None:
-            # Format ISO compact (sans « : ») : la ligne AUTORITE_REVOQUES sépare ses champs par « : ».
-            existant = {"serie": hexa, "date": dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
-                        "raison": raison}
-            if titulaire:
-                existant["titulaire"] = titulaire
-            liste.append(existant)
-            with open(_fichier_revoques(), "w", encoding="utf-8") as f:
-                json.dump(liste, f, indent=2, ensure_ascii=False)
-    return existant
+        if existant is not None:
+            return existant
+        liste.append(entree)
+        with open(_fichier_revoques(), "w", encoding="utf-8") as f:
+            json.dump(liste, f, indent=2, ensure_ascii=False)
+    return entree
 
 
 def liste_revoques() -> list[dict]:
     """Certificats révoqués, du plus récent au plus ancien, pour l'affichage."""
     from .revocation import RAISONS as LIBELLES
 
-    titulaires = {}
-    if not os.environ.get("AUTORITE_REVOQUES"):
-        try:
-            titulaires = {int(e["serie"], 16): e.get("titulaire") for e in _lire_fichier_revoques()}
-        except (OSError, ValueError, KeyError):
-            pass
     lignes = [{
         "serie": f"{serie:x}",
         "date": r["date"].isoformat(timespec="seconds"),
         "raison": LIBELLES.get(RAISONS[r["raison"]].name, "non précisée"),
-        "titulaire": titulaires.get(serie),
+        "titulaire": r.get("titulaire"),
     } for serie, r in revoques().items()]
     return sorted(lignes, key=lambda e: e["date"], reverse=True)
 
 
 def etat(cert: x509.Certificate) -> dict:
-    """État de révocation d'un certificat émis par l'autorité (contrôle direct, sans réseau)."""
-    r = revoques().get(cert.serial_number)
+    """État de révocation d'un certificat émis par l'autorité (contrôle direct)."""
+    try:
+        r = revoques().get(cert.serial_number)
+    except ListeIndisponible as e:
+        return {"etat": "inconnu", "source": "CRL de la plateforme", "detail": str(e)}
     if r is None:
         return {"etat": "bon", "source": "CRL de la plateforme",
                 "detail": "non révoqué par l'autorité de la plateforme"}
