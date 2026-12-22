@@ -117,7 +117,11 @@ désormais **une** autorité de certification :
   sans rien installer ; un certificat auto-signé reste « non approuvé » ;
 - l'autorité tient une **liste de révocation** (CRL signée, publiée sur
   `/api/autorite.crl` et référencée dans chaque certificat) : un certificat révoqué fait
-  passer toutes ses signatures à « Révoqué » ;
+  passer toutes ses signatures à « Révoqué » et ne peut plus signer. Le titulaire révoque
+  lui-même son certificat (bouton « Révoquer » de l'étape Clés, qui exige sa clé privée :
+  personne ne peut révoquer le certificat d'un autre). La liste des certificats révoqués
+  s'affiche dans le Trousseau. Sur Vercel, la liste est fixée par `AUTORITE_REVOQUES` :
+  la révocation passe alors par l'administrateur (commande ci-dessous) ;
 - pour que Windows et Acrobat reconnaissent aussi les signatures hors de la plateforme,
   l'utilisateur peut installer **une fois** la racine (`/api/autorite.cer`) dans
   « Autorités de certification racines de confiance ». C'est une démarche volontaire,

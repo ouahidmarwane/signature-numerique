@@ -885,7 +885,45 @@ kbd {
 .tr-vide > div { flex: 1; min-width: 200px; }
 .tr-vide-titre { margin: 0 0 2px; font-weight: 500; }
 
+/* révocation : bouton de l'étape Clés */
+.btn-danger { background: var(--neg); color: #fff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), 0 1px 2px rgba(0, 0, 0, .45); }
+.btn-danger:hover:not([disabled]) { background: #d23c41; }
+.k-revoke-link { flex: none; color: #f2a7a9; text-decoration-color: rgba(242, 167, 169, .4); }
+.k-revoke-link:hover { color: #ffc9ca; }
+.k-revoke {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 14px 16px; border-radius: 12px;
+  border: 1px solid rgba(229, 72, 77, .35); background: rgba(229, 72, 77, .06);
+}
+.k-revoke[hidden] { display: none; }
+.k-revoke-titre { margin: 0; font-weight: 500; color: #f2a7a9; }
+.k-revoke select { height: 36px; }
+.k-revoke-actions { display: flex; align-items: center; gap: 12px; margin-top: 4px; }
+
+/* révocation : liste du trousseau */
+.rv-section { margin-top: 40px; max-width: 960px; display: flex; flex-direction: column; gap: 16px; }
+.rv-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.rv-head h2 { margin: 0 0 4px; font: 500 22px/28px var(--serif); }
+.rv-outils { display: flex; gap: 8px; }
+.rv-outils a { text-decoration: none; }
+.rv-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.rv-table th {
+  text-align: left; font-weight: 500; font-size: 12px; color: var(--t3);
+  padding: 0 12px 8px; border-bottom: 1px solid var(--line);
+}
+.rv-table td { padding: 10px 12px; border-bottom: 1px solid var(--line); color: var(--t1); vertical-align: top; }
+.rv-table td.mono { font-family: var(--mono); color: var(--t2); overflow-wrap: anywhere; }
+.rv-table tr.is-mine td:first-child::after {
+  content: "votre clé"; margin-left: 8px; padding: 1px 8px; border-radius: 999px;
+  font: 500 10px/16px var(--mono); text-transform: uppercase; color: #f2a7a9;
+  border: 1px solid rgba(229, 72, 77, .45); background: rgba(229, 72, 77, .1);
+}
+.rv-raison { color: #f2a7a9; }
+
 @media (max-width: 760px) {
+  .rv-table thead { display: none; }
+  .rv-table tr { display: grid; grid-template-columns: 1fr 1fr; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .rv-table td { border: 0; padding: 4px 0; }
   .nav-label-sep, .nav-count { display: none; }
   /* Cinq entrées : la rangée défile au doigt plutôt que de déborder de l'écran. */
   .nav { width: 100%; overflow-x: auto; scrollbar-width: none; }

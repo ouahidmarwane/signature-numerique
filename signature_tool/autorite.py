@@ -271,6 +271,65 @@ def revoques() -> dict[int, dict]:
     return liste
 
 
+class RevocationImpossible(Exception):
+    """La liste de révocation ne peut pas être modifiée sur ce serveur."""
+
+
+def _lire_fichier_revoques() -> list[dict]:
+    if not os.path.exists(_fichier_revoques()):
+        return []
+    with open(_fichier_revoques(), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def revoquer(serie: int, raison: str = "non_precise", titulaire: str | None = None) -> dict:
+    """Ajoute un certificat à la liste de révocation (fichier revoques.json).
+
+    Sur un hébergement, la liste vient de AUTORITE_REVOQUES : elle ne peut pas
+    être modifiée depuis l'application (disque non persistant).
+    """
+    if raison not in RAISONS:
+        raise ValueError("Raison de révocation inconnue.")
+    if os.environ.get("AUTORITE_REVOQUES") or _heberge():
+        raise RevocationImpossible(
+            "Sur la version hébergée, la liste de révocation est fixée par l'administrateur "
+            f"(AUTORITE_REVOQUES). Demandez-lui de révoquer le certificat n° {serie:x}.")
+    with _verrou:
+        os.makedirs(DOSSIER, exist_ok=True)
+        liste = _lire_fichier_revoques()
+        hexa = f"{serie:x}"
+        existant = next((e for e in liste if int(e["serie"], 16) == serie), None)
+        if existant is None:
+            # Format ISO compact (sans « : ») : la ligne AUTORITE_REVOQUES sépare ses champs par « : ».
+            existant = {"serie": hexa, "date": dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+                        "raison": raison}
+            if titulaire:
+                existant["titulaire"] = titulaire
+            liste.append(existant)
+            with open(_fichier_revoques(), "w", encoding="utf-8") as f:
+                json.dump(liste, f, indent=2, ensure_ascii=False)
+    return existant
+
+
+def liste_revoques() -> list[dict]:
+    """Certificats révoqués, du plus récent au plus ancien, pour l'affichage."""
+    from .revocation import RAISONS as LIBELLES
+
+    titulaires = {}
+    if not os.environ.get("AUTORITE_REVOQUES"):
+        try:
+            titulaires = {int(e["serie"], 16): e.get("titulaire") for e in _lire_fichier_revoques()}
+        except (OSError, ValueError, KeyError):
+            pass
+    lignes = [{
+        "serie": f"{serie:x}",
+        "date": r["date"].isoformat(timespec="seconds"),
+        "raison": LIBELLES.get(RAISONS[r["raison"]].name, "non précisée"),
+        "titulaire": titulaires.get(serie),
+    } for serie, r in revoques().items()]
+    return sorted(lignes, key=lambda e: e["date"], reverse=True)
+
+
 def etat(cert: x509.Certificate) -> dict:
     """État de révocation d'un certificat émis par l'autorité (contrôle direct, sans réseau)."""
     r = revoques().get(cert.serial_number)
@@ -341,16 +400,11 @@ def _main(args: list[str]) -> int:
         if raison not in RAISONS:
             print("Raison inconnue. Choix :", ", ".join(RAISONS))
             return 1
-        os.makedirs(DOSSIER, exist_ok=True)
-        liste = []
-        if os.path.exists(_fichier_revoques()):
-            with open(_fichier_revoques(), encoding="utf-8") as f:
-                liste = json.load(f)
-        if not any(e["serie"] == serie for e in liste):
-            liste.append({"serie": serie, "date": dt.datetime.now(dt.timezone.utc).date().isoformat(),
-                          "raison": raison})
-        with open(_fichier_revoques(), "w", encoding="utf-8") as f:
-            json.dump(liste, f, indent=2)
+        os.environ.pop("AUTORITE_REVOQUES", None)  # la commande écrit toujours le fichier local
+        os.environ.pop("AUTORITE_EXIGEE", None)
+        os.environ.pop("VERCEL", None)
+        revoquer(int(serie, 16), raison)
+        liste = _lire_fichier_revoques()
         print(f"Certificat {serie} révoqué localement.")
         print("Sur l'hébergement, définissez :")
         print("AUTORITE_REVOQUES=" + ",".join(f"{e['serie']}:{e['date']}:{e['raison']}" for e in liste))

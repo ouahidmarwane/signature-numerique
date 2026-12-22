@@ -204,6 +204,8 @@ def api_sign(corps: dict) -> dict:
         raise ErreurAPI(cc.MSG_FICHIER_VIDE)
     cle = _cle_privee(str(_requis(corps, "cle_privee")), corps.get("mdp"))
     cert = _certificat(corps, cle) or si.creer_certificat(cle, str(corps.get("signataire") or ""))
+    if autorite.est_emis_par_autorite(cert) and autorite.etat(cert)["etat"] == "revoque":
+        raise ErreurAPI("Ce certificat est révoqué : il ne peut plus signer. Créez une nouvelle clé.")
     nom = str(corps.get("nom") or "document")
     try:
         r = si.signer(donnees, nom, cle, cert, str(corps.get("motif") or ""))
@@ -261,6 +263,37 @@ def api_autorite(corps: dict) -> dict:
             "revoques": len(autorite.revoques()), "url_crl": "/api/autorite.crl"}
 
 
+def api_revoquer(corps: dict) -> dict:
+    """Révoque le certificat de la clé active (clé compromise, remplacée…).
+
+    Comme pour la certification, la clé privée prouve que le demandeur est
+    bien le titulaire : personne ne peut révoquer le certificat d'un autre.
+    """
+    cle = _cle_privee(str(_requis(corps, "cle_privee")), corps.get("mdp"))
+    cert = _certificat(corps, cle)
+    if cert is None:
+        raise ErreurAPI("Champ manquant : certificat")
+    if not autorite.est_emis_par_autorite(cert):
+        raise ErreurAPI("Seul un certificat émis par l'autorité de la plateforme peut être révoqué ici. "
+                        "Un certificat auto-signé ne se révoque pas : cessez simplement d'utiliser la clé.")
+    raison = str(corps.get("raison") or "cle_compromise")
+    if raison not in autorite.RAISONS:
+        raise ErreurAPI("Raison de révocation inconnue.")
+    try:
+        autorite.revoquer(cert.serial_number, raison, si.info_certificat(cert)["titulaire"])
+    except autorite.RevocationImpossible as e:
+        raise ErreurAPI(str(e), 409) from None
+    return {**_description_certificat(cert), "revocation": autorite.etat(cert)}
+
+
+def api_revoques(corps: dict) -> dict:
+    """Liste publique des certificats révoqués par l'autorité (la CRL, lisible)."""
+    if not autorite.disponible():
+        return {"disponible": False, "revoques": []}
+    return {"disponible": True, "revoques": autorite.liste_revoques(),
+            "modifiable": not (os.environ.get("AUTORITE_REVOQUES") or autorite._heberge())}
+
+
 def api_catalogue(corps: dict) -> dict:
     """Installe (ou retire) un catalogue signé dans Windows : la signature apparaît
     alors dans Propriétés › Signatures numériques du fichier couvert."""
@@ -312,6 +345,8 @@ ROUTES = {
     "/api/certifier": api_certifier,
     "/api/autorite": api_autorite,
     "/api/catalogue": api_catalogue,
+    "/api/revoquer": api_revoquer,
+    "/api/revoques": api_revoques,
 }
 
 
