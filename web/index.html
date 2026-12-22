@@ -205,7 +205,24 @@
                 <div class="ks-fp" id="k-trust-sub"></div>
               </div>
               <button type="button" class="btn btn-secondary btn-sm" id="k-trust-btn" hidden>Faire certifier</button>
+              <button type="button" class="btn-link k-revoke-link" id="k-revoke-btn" hidden>Révoquer</button>
             </div>
+            <form class="k-revoke" id="k-revoke" hidden>
+              <p class="k-revoke-titre">Révoquer ce certificat ?</p>
+              <p class="hint">Irréversible. Toutes les signatures faites avec ce certificat seront signalées « Révoqué ». Il faudra ensuite créer une nouvelle clé.</p>
+              <label class="field-label" for="k-revoke-raison">Raison</label>
+              <select class="input" id="k-revoke-raison">
+                <option value="cle_compromise">Clé compromise (volée, perdue, divulguée)</option>
+                <option value="remplace">Certificat remplacé par un nouveau</option>
+                <option value="cessation">Je n'utilise plus ce certificat</option>
+                <option value="affiliation">Changement d'organisation</option>
+                <option value="non_precise">Non précisée</option>
+              </select>
+              <div class="k-revoke-actions">
+                <button type="submit" class="btn btn-danger btn-sm" id="k-revoke-ok"><span class="spin"></span><span class="lbl">Révoquer définitivement</span></button>
+                <button type="button" class="btn-link" id="k-revoke-annuler">Annuler</button>
+              </div>
+            </form>
             <span class="hint" id="k-trust-hint">La confiance ne se donne plus certificat par certificat : seule l'autorité de la plateforme est reconnue, et elle peut révoquer un certificat compromis.
               Pour que Windows et Adobe reconnaissent aussi vos signatures, installez une fois sa <a href="/api/autorite.cer" id="k-racine" download>racine (.cer)</a>, et seulement si vous faites confiance à cette plateforme.</span>
           </div>
@@ -442,6 +459,25 @@
         </div>
         <button type="button" class="btn btn-secondary btn-sm" id="tr-aller">Créer ou importer une clé</button>
       </div>
+
+      <section class="rv-section" id="rv-section" aria-labelledby="rv-titre">
+        <header class="rv-head">
+          <div>
+            <h2 id="rv-titre">Certificats révoqués</h2>
+            <p class="hint">Liste de révocation tenue par l'autorité de la plateforme. Une signature faite avec l'un de ces certificats est signalée « Révoqué ».</p>
+          </div>
+          <div class="rv-outils">
+            <button type="button" class="btn btn-secondary btn-sm" id="rv-maj">Actualiser</button>
+            <a class="btn btn-secondary btn-sm" href="/api/autorite.crl" download title="Liste de révocation signée, format standard X.509"><svg class="ico"><use href="#i-download"/></svg><span>CRL</span></a>
+          </div>
+        </header>
+        <div class="status" id="rv-status" hidden><i class="dot"></i><span class="txt"></span></div>
+        <table class="rv-table" id="rv-table" hidden>
+          <thead><tr><th>Titulaire</th><th>N° de série</th><th>Révoqué le</th><th>Raison</th></tr></thead>
+          <tbody id="rv-body"></tbody>
+        </table>
+        <p class="hint rv-vide" id="rv-vide" hidden>Aucun certificat révoqué.</p>
+      </section>
     </section>
 
   </main>

@@ -423,6 +423,10 @@ function majConfiance() {
   $("#k-trust-sub").textContent = c.confiance?.detail || "";
   // Une clé privée non certifiée peut l'être : la plateforme vérifie qu'on la possède.
   $("#k-trust-btn").hidden = !(c.privee && (e === "auto_signe" || e === "inconnu"));
+  // Seul le titulaire (clé privée chargée) d'un certificat de l'autorité peut le révoquer.
+  const revocable = !!(c.privee && e === "plateforme");
+  $("#k-revoke-btn").hidden = !revocable;
+  if (!revocable) $("#k-revoke").hidden = true;
 }
 
 function majKeyslotVerif() {
@@ -553,6 +557,33 @@ function brancherCles() {
       statut($("#k-status"), "err", e.message);
     } finally {
       b.disabled = false;
+    }
+  });
+
+  $("#k-revoke-btn").addEventListener("click", () => {
+    $("#k-revoke").hidden = false;
+    $("#k-revoke-raison").focus();
+  });
+  $("#k-revoke-annuler").addEventListener("click", () => { $("#k-revoke").hidden = true; });
+  $("#k-revoke").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const c = etat.cle, b = $("#k-revoke-ok");
+    if (!c?.privee || !c.certificat) return;
+    occupe(b, true, "Révocation…");
+    try {
+      const r = await api("revoquer", {
+        cle_privee: c.privee, mdp: c.mdp || "", certificat: c.certificat, raison: $("#k-revoke-raison").value,
+      });
+      Object.assign(c, { approuve: r.approuve, confiance: r.confiance });
+      enregistrerCle(c);
+      majCle();
+      $("#k-revoke").hidden = true;
+      statut($("#k-status"), "warn", `Certificat révoqué (${r.revocation?.detail || "révoqué"}). Créez une nouvelle clé pour signer à nouveau`);
+      void chargerRevoques();
+    } catch (err) {
+      statut($("#k-status"), "err", err.message);
+    } finally {
+      occupe(b, false);
     }
   });
 
@@ -1366,8 +1397,62 @@ function rendreTrousseau() {
   $("#tr-count").textContent = String(t.length);
 }
 
+/* Liste de révocation de l'autorité (lisible par tous, comme la CRL). */
+async function chargerRevoques() {
+  const st = $("#rv-status");
+  try {
+    const r = await api("revoques", {});
+    statut(st);
+    if (!r.disponible) {
+      $("#rv-table").hidden = true;
+      $("#rv-vide").hidden = true;
+      statut(st, "", "Autorité non configurée sur ce serveur : aucune liste de révocation");
+      return;
+    }
+    const mien = new Set(lireTrousseau().map((x) => x.cert?.serie).filter(Boolean));
+    if (etat.cle?.cert?.serie) mien.add(etat.cle.cert.serie);
+    const corps = $("#rv-body");
+    corps.textContent = "";
+    r.revoques.forEach((x) => {
+      const tr = elem("tr", mien.has(x.serie) ? "is-mine" : "");
+      tr.append(
+        elem("td", "", x.titulaire || "—"),
+        elem("td", "mono", x.serie),
+        elem("td", "", formatDate(x.date)),
+        elem("td", "rv-raison", x.raison),
+      );
+      corps.append(tr);
+    });
+    $("#rv-table").hidden = !r.revoques.length;
+    $("#rv-vide").hidden = r.revoques.length > 0;
+    // Une clé du trousseau révoquée ailleurs (autre onglet, ligne de commande) : son badge suit.
+    const series = new Set(r.revoques.map((x) => x.serie));
+    const t = lireTrousseau();
+    let change = false;
+    t.forEach((x) => {
+      if (x.cert && series.has(x.cert.serie) && x.confiance?.etat !== "revoque") {
+        x.confiance = { ...(x.confiance || {}), etat: "revoque", detail: "révoqué par l'autorité de la plateforme" };
+        x.approuve = false;
+        change = true;
+      }
+    });
+    if (change) {
+      ecrireTrousseau(t);
+      const active = etat.cle?.cert && series.has(etat.cle.cert.serie) && t.find((x) => x.empreinte === etat.cle.empreinte);
+      if (active) {
+        Object.assign(etat.cle, { confiance: active.confiance, approuve: false });
+        majCle();
+      } else rendreTrousseau();
+    }
+  } catch (e) {
+    statut(st, "err", `Liste de révocation indisponible : ${e.message}`);
+  }
+}
+
 function brancherTrousseau() {
   $("#tr-aller").addEventListener("click", () => aller("cles"));
+  $("#rv-maj").addEventListener("click", () => void chargerRevoques());
+  void chargerRevoques();
   // Un autre onglet a modifié le trousseau.
   window.addEventListener("storage", (e) => { if (e.key === TROUSSEAU) rendreTrousseau(); });
   rendreTrousseau();

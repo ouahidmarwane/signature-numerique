@@ -721,6 +721,48 @@ class TestAutorite(unittest.TestCase):
         dp = c.extensions.get_extension_for_class(x509.CRLDistributionPoints).value
         self.assertEqual(dp[0].full_name[0].value, "https://signature.exemple.app/api/autorite.crl")
 
+    def test_revocation_par_le_titulaire(self):
+        import base64
+        import web_server as ws
+        k = ws.api_keygen({"nom": "Rita Revoquee", "taille": 2048})
+        corps = {"cle_privee": k["cle_privee"], "certificat": k["certificat"]}
+        # Une autre clé ne peut pas révoquer ce certificat.
+        intrus = cc.cles_en_pem(cc.generer_cles(2048))[0].decode()
+        with self.assertRaises(ws.ErreurAPI):
+            ws.api_revoquer({**corps, "cle_privee": intrus})
+        # Un certificat auto-signé n'est pas révocable par l'autorité.
+        cle = cc.cle_privee_depuis_pem(k["cle_privee"].encode())
+        auto = self.si.certificat_en_pem(self.si.creer_certificat(cle, "Rita", auto_signe=True)).decode()
+        with self.assertRaises(ws.ErreurAPI):
+            ws.api_revoquer({**corps, "certificat": auto})
+
+        r = ws.api_revoquer({**corps, "raison": "cle_compromise"})
+        self.assertEqual(r["confiance"]["etat"], "revoque")
+        self.assertEqual(r["revocation"]["etat"], "revoque")
+        serie = k["cert"]["serie"]
+        lignes = ws.api_revoques({})["revoques"]
+        ligne = next(x for x in lignes if x["serie"] == serie)
+        self.assertEqual(ligne["titulaire"], "Rita Revoquee")
+        self.assertIn("compromise", ligne["raison"])
+        # Révoquer deux fois ne crée pas de doublon.
+        ws.api_revoquer(corps)
+        self.assertEqual(sum(x["serie"] == serie for x in ws.api_revoques({})["revoques"]), 1)
+        # La CRL publiée le contient, et le certificat ne peut plus signer.
+        from cryptography import x509
+        crl = x509.load_der_x509_crl(autorite.crl())
+        self.assertIsNotNone(crl.get_revoked_certificate_by_serial_number(int(serie, 16)))
+        with self.assertRaises(ws.ErreurAPI):
+            ws.api_sign({**corps, "fichier": base64.b64encode(b"x").decode(), "nom": "x.txt"})
+
+    def test_revocation_refusee_sur_hebergement(self):
+        import web_server as ws
+        k = ws.api_keygen({"nom": "Hugo", "taille": 2048})
+        os.environ["AUTORITE_REVOQUES"] = "ff:2026-01-01:non_precise"
+        with self.assertRaises(ws.ErreurAPI) as ctx:
+            ws.api_revoquer({"cle_privee": k["cle_privee"], "certificat": k["certificat"]})
+        self.assertEqual(ctx.exception.statut, 409)
+        self.assertFalse(ws.api_revoques({})["modifiable"])
+
     def test_hebergement_sans_configuration(self):
         ancien = autorite._charge, autorite.DOSSIER
         autorite._charge, autorite.DOSSIER = None, tempfile.mkdtemp()
