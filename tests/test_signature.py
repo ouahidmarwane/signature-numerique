@@ -763,6 +763,45 @@ class TestAutorite(unittest.TestCase):
         self.assertEqual(ctx.exception.statut, 409)
         self.assertFalse(ws.api_revoques({})["modifiable"])
 
+    def test_revocation_sur_hebergement_avec_redis(self):
+        """Sur Vercel, la révocation est enregistrée dans Upstash Redis (API REST simulée)."""
+        import json
+        from unittest import mock
+        import web_server as ws
+        base = {}
+
+        class Reponse:
+            def __init__(self, corps): self.corps = json.dumps(corps).encode()
+            def read(self): return self.corps
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def faux_urlopen(req, timeout=None):
+            self.assertEqual(req.get_header("Authorization"), "Bearer jeton")
+            cmd = json.loads(req.data)
+            if cmd[0] == "HSETNX":
+                nouveau = cmd[2] not in base
+                base.setdefault(cmd[2], cmd[3])
+                return Reponse({"result": int(nouveau)})
+            if cmd[0] == "HGETALL":
+                return Reponse({"result": [x for kv in base.items() for x in kv]})
+            return Reponse({"error": "commande inconnue"})
+
+        k = ws.api_keygen({"nom": "Vera Vercel", "taille": 2048})
+        env = {"VERCEL": "1", "KV_REST_API_URL": "https://exemple.upstash.io", "KV_REST_API_TOKEN": "jeton"}
+        with mock.patch.dict(os.environ, env), mock.patch("urllib.request.urlopen", faux_urlopen):
+            self.assertTrue(ws.api_revoques({})["modifiable"])
+            r = ws.api_revoquer({"cle_privee": k["cle_privee"], "certificat": k["certificat"],
+                                 "raison": "cle_compromise"})
+            self.assertEqual(r["confiance"]["etat"], "revoque")
+            lignes = ws.api_revoques({})["revoques"]
+            self.assertEqual(next(x for x in lignes if x["serie"] == k["cert"]["serie"])["titulaire"], "Vera Vercel")
+        # Redis injoignable : l'état devient « inconnu », jamais « non révoqué » à tort.
+        def panne(req, timeout=None): raise OSError("hors ligne")
+        with mock.patch.dict(os.environ, env), mock.patch("urllib.request.urlopen", panne):
+            cert = self.si.certificat_depuis_octets(k["certificat"].encode())
+            self.assertEqual(autorite.etat(cert)["etat"], "inconnu")
+
     def test_hebergement_sans_configuration(self):
         ancien = autorite._charge, autorite.DOSSIER
         autorite._charge, autorite.DOSSIER = None, tempfile.mkdtemp()
